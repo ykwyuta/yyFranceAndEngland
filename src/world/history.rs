@@ -10,7 +10,7 @@ pub const INITIAL_HOUSE: &[&str] = &["プランタジネット家", "ヴァロ�
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HKind {
-    /// 英雄・名将・名君
+    /// 将軍・君主・軍事外交
     Hero,
     /// 学者・宗教者
     Sage,
@@ -29,7 +29,7 @@ pub enum HKind {
 impl HKind {
     pub fn label(self) -> &'static str {
         match self {
-            HKind::Hero => t!("英雄", "Hero", "英雄"),
+            HKind::Hero => t!("軍事と外交", "War and Diplomacy", "军事与外交"),
             HKind::Sage => t!("賢者", "Sage", "贤者"),
             HKind::Minister => t!("政治指導者", "Statesman", "政治家"),
             HKind::Revolt => t!("反乱", "Revolt", "叛乱"),
@@ -82,8 +82,8 @@ pub enum Fx {
     Bias(f32),
     /// 諸侯が寝返る・同盟する：その諸侯の街が指定の国に付く
     Defect(u8, usize),
-    /// 英雄が生きて戦場にいれば、諸侯の街が付く（ジャンヌのランス戴冠など）
-    DefectIfHero(u8, usize, usize),
+    /// 将軍が生きて戦場にいれば、諸侯の街が付く（ジャンヌのランス戴冠など）
+    DefectIfGeneral(u8, usize, usize),
     /// 街が渡される（条約・質入れ）
     Cede(&'static str, usize),
     /// スコットランド軍がイングランドに攻め込む
@@ -168,7 +168,7 @@ pub const HISTORY: &[HEvent] = &[
     ev!(1424, FRANCE, Hero, "スコットランドの第二陣", "ダグラス伯がさらに六千の兵を率いてフランスに渡った。", [ScotsArmy(6)]),
     ev!(1425, FRANCE, Hero, "リッシュモンの大元帥就任", "ブルターニュ公の弟アルテュール・ド・リッシュモンがフランスの大元帥となり、ブルターニュはフランス王の側に戻った。", [Defect(L_BRITTANY, FRANCE), Defect(L_MONTFORT, FRANCE)]),
     ev!(1428, ENGLAND, Hero, "オルレアンの包囲", "イングランド軍はロワールの要オルレアンを囲んだ。この町が落ちれば、王太子の南の国は開け放たれる。", [Levy(4)]),
-    ev!(1429, FRANCE, Hero, "ランスの戴冠", "ジャンヌ・ダルクはオルレアンを解き、パテーで勝ち、王太子をランスへ導いて戴冠させた。道の街々は次々と城門を開いた。", [DefectIfHero(L_CHAMPAGNE, FRANCE, 13), Train(0.3)]),
+    ev!(1429, FRANCE, Hero, "ランスの戴冠", "ジャンヌ・ダルクはオルレアンを解き、パテーで勝ち、王太子をランスへ導いて戴冠させた。道の街々は次々と城門を開いた。", [DefectIfGeneral(L_CHAMPAGNE, FRANCE, JOAN), Train(0.3)]),
     ev!(1431, ENGLAND, Minister, "ヘンリー6世のパリ戴冠", "十歳のヘンリー6世がパリのノートルダムでフランス王として戴冠した。だがフランスの人々の心は離れていた。", [Gold(150.0)]),
     ev!(1435, FRANCE, Hero, "アラスの和約", "ブルゴーニュ公フィリップはシャルル7世と和を結び、イングランドとの同盟を捨てた。", [Defect(L_BURGUNDY, FRANCE), Defect(L_FLANDERS, FRANCE)]),
     ev!(1435, ENGLAND, Disaster, "ベッドフォード公の死", "フランスを治めた摂政ベッドフォード公がルーアンで世を去った。", [Bias(0.92)]),
@@ -312,7 +312,7 @@ impl World {
                     let mut k = 0;
                     for i in 0..self.units.len() {
                         let u = &self.units[i];
-                        if u.alive && (u.nation as usize) < NATIONS.len() && u.hero == NONE && !u.kind.naval() && self.rng.chance(f) {
+                        if u.alive && (u.nation as usize) < NATIONS.len() && u.general == NONE && !u.kind.naval() && self.rng.chance(f) {
                             self.kill_unit(i);
                             k += 1;
                         }
@@ -326,13 +326,13 @@ impl World {
                         notes.push(s);
                     }
                 }
-                DefectIfHero(l, to, h) => {
-                    if self.hero_on_field(h) {
+                DefectIfGeneral(l, to, h) => {
+                    if self.general_on_field(h) {
                         if let Some(s) = self.defect(l, to) {
                             notes.push(s);
                         }
                     } else {
-                        notes.push(tf!("{}がいないため、街は動かなかった", "without {}, the towns did not move", "因{}不在，城镇未有动静", tx(HEROES[h].name)));
+                        notes.push(tf!("{}がいないため、街は動かなかった", "without {}, the towns did not move", "因{}不在，城镇未有动静", tx(GENERALS[h].name)));
                     }
                 }
                 Cede(name, to) => {

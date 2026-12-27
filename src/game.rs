@@ -2,7 +2,7 @@
 
 mod chronicle;
 mod corps;
-mod heroes;
+mod generals;
 mod market;
 mod mobile;
 mod save;
@@ -142,8 +142,16 @@ enum Act {
     Buy(usize),
     Hire(usize),
     ToggleHeroic,
-    Summon,
-    SummonHero(usize),
+    Generals,
+    GeneralNation(usize),
+    InspectGeneral(usize),
+    LocateGeneral(usize),
+    DelegateGeneral(usize),
+    RecallCommand,
+    AssignProduction(Option<usize>),
+    ActivateGeneral(usize),
+    DismissSkill,
+    DemandRansom(usize),
     Tutorial,
     TutNext,
     TutQuit,
@@ -231,7 +239,8 @@ pub struct Game {
     show_help: bool,
     show_chron: bool,
     show_market: bool,
-    show_summon: bool,
+    show_generals: bool,
+    general_focus: Option<usize>,
     /// 記録（セーブ・ロード）画面
     show_save: bool,
     discard_pending: bool,
@@ -385,7 +394,8 @@ impl Game {
             show_help: false,
             show_chron: false,
             show_market: false,
-            show_summon: false,
+            show_generals: false,
+            general_focus: None,
             show_save: false,
             discard_pending: false,
             touch: false,
@@ -739,7 +749,7 @@ impl Game {
                 return true;
             }
         }
-        if self.show_diplo || self.show_help || self.show_chron || self.show_market || self.show_summon || self.show_save || self.world.game_over.is_some() {
+        if self.show_diplo || self.show_help || self.show_chron || self.show_market || self.show_generals || self.show_save || self.world.game_over.is_some() {
             return true;
         }
         if self.peace_pending() {
@@ -1105,7 +1115,7 @@ impl Game {
                             return false;
                         }
                         let (mx0, my0, mx1, my1) = self.mm_rect();
-                        if x >= mx0 && x <= mx1 && y >= my0 && y <= my1 && !self.show_diplo && !self.show_help && !self.show_chron && !self.show_market && !self.show_summon && !self.show_save {
+                        if x >= mx0 && x <= mx1 && y >= my0 && y <= my1 && !self.show_diplo && !self.show_help && !self.show_chron && !self.show_market && !self.show_generals && !self.show_save {
                             self.mm_drag = true;
                             self.minimap_jump(x, y);
                             return false;
@@ -1285,8 +1295,10 @@ impl Game {
                 } else if self.world.banner.is_some() && !self.overlay_open() {
                     // 出来事の告知を閉じる
                     self.world.dismiss_banner();
-                } else if self.show_diplo || self.show_help || self.show_chron || self.show_market || self.show_summon || self.show_save {
-                    self.show_summon = false;
+                } else if self.skill_notice_visible() && !self.overlay_open() {
+                    self.world.skill_notice = None;
+                } else if self.show_diplo || self.show_help || self.show_chron || self.show_market || self.show_generals || self.show_save {
+                    self.show_generals = false;
                     self.show_diplo = false;
                     self.show_help = false;
                     self.show_chron = false;
@@ -1301,6 +1313,7 @@ impl Game {
             VK_F2 => self.show_diplo = !self.show_diplo,
             VK_F3 => self.do_act(Act::Chron),
             VK_F4 => self.do_act(Act::Market),
+            0x48 if !ctrl => self.do_act(Act::Generals),
             VK_HOME => self.do_act(Act::Home),
             VK_ADD | VK_OEM_PLUS => self.speed = (self.speed * 2).min(8),
             VK_SUB | VK_OEM_MINUS => self.speed = (self.speed / 2).max(1),
@@ -2107,7 +2120,7 @@ impl Game {
                     self.place_tap = None;
                 } else if self.overlay_open() {
                     // 開いている一覧を閉じる（Esc と同じ）
-                    self.show_summon = false;
+                    self.show_generals = false;
                     self.show_diplo = false;
                     self.show_help = false;
                     self.show_chron = false;
@@ -2124,7 +2137,7 @@ impl Game {
                     self.show_help = false;
                     self.show_chron = false;
                     self.show_market = false;
-                    self.show_summon = false;
+                    self.show_generals = false;
                 }
             }
             Act::SaveSlot(s) => self.save_slot(s, false),
@@ -2148,7 +2161,7 @@ impl Game {
                 self.show_chron = false;
                 self.show_market = false;
                 self.show_save = false;
-                self.show_summon = false;
+                self.show_generals = false;
                 self.paused = false;
                 self.speed = 1;
                 self.fit_title_camera();
@@ -2230,11 +2243,14 @@ impl Game {
             }
             Act::Explore => {
                 let hs = self.own_sel();
+                self.world.recall_command(pl, &hs);
                 self.world.order_explore(&hs);
                 self.mode = Mode::Normal;
             }
             Act::Stop => {
-                for h in self.own_sel() {
+                let hs = self.own_sel();
+                self.world.recall_command(pl, &hs);
+                for h in hs {
                     if let Some(u) = self.world.unit_mut(h) {
                         u.order = Order::Idle;
                         u.resume = None;
@@ -2415,22 +2431,74 @@ impl Game {
             Act::ToggleHeroic => {
                 self.heroic_opt = !self.heroic_opt;
             }
-            Act::Summon => {
-                {
-                    self.show_summon = !self.show_summon;
-                    self.show_diplo = false;
-                    self.show_help = false;
-                    self.show_chron = false;
-                    self.show_market = false;
-                    self.show_save = false;
+            Act::Generals => {
+                self.show_generals = !self.show_generals;
+                self.show_diplo = false;
+                self.show_help = false;
+                self.show_chron = false;
+                self.show_market = false;
+                self.show_save = false;
+                if self.show_generals {
+                    self.general_focus = self.sel.iter().find_map(|&h| {
+                        let u = self.world.unit(h)?;
+                        (u.nation as usize == pl && u.general != NONE).then_some(u.general as usize)
+                    }).or_else(|| self.sel.iter().find_map(|&h| {
+                        let u = self.world.unit(h)?;
+                        (u.nation as usize == pl && u.commander != NONE).then_some(u.commander as usize)
+                    })).or_else(|| self.production_selection().find(|b| b.commander != NONE).map(|b| b.commander as usize))
+                        .or_else(|| self.default_general(pl));
                 }
             }
-            Act::SummonHero(k) => match self.world.demand_ransom(k) {
+            Act::GeneralNation(n) => self.general_focus = self.default_general(n),
+            Act::InspectGeneral(id) => self.general_focus = Some(id),
+            Act::LocateGeneral(id) => {
+                if GENERALS[id].nation == pl {
+                    if let Some(h) = self.world.general_unit(id) {
+                        self.cam = self.world.unit(h).unwrap().pos;
+                        self.clamp_cam();
+                        self.show_generals = false;
+                        self.set_sel(vec![h]);
+                    }
+                }
+            }
+            Act::DelegateGeneral(id) => {
+                let hs = self.own_sel();
+                let sent = self.world.delegate(pl, id, &hs);
+                if sent > 0 {
+                    self.cmd_pause = false;
+                    self.notice(&tf!("{}に部隊{}体を委任", "Delegated {1} units to {0}", "将{1}个单位委任给{0}", crate::lang::tx(GENERALS[id].name), sent));
+                }
+            }
+            Act::RecallCommand => {
+                let hs = self.own_sel();
+                let count = self.world.recall_command(pl, &hs);
+                if count > 0 {
+                    self.cmd_pause = false;
+                    self.notice(&tf!("部隊{}体を直轄に戻した", "Returned {} units to direct command", "{}个单位已收归直辖", count));
+                }
+            }
+            Act::AssignProduction(general) => {
+                let mut assigned = false;
+                for &bh in &self.sel_b {
+                    assigned |= self.world.assign_production(pl, bh, general);
+                }
+                if assigned {
+                    self.show_generals = false;
+                }
+            }
+            Act::ActivateGeneral(id) => {
+                if self.world.activate_skill(pl, id) {
+                    self.show_generals = false;
+                    self.cmd_pause = false;
+                }
+            }
+            Act::DismissSkill => self.world.skill_notice = None,
+            Act::DemandRansom(k) => match self.world.demand_ransom(k) {
                 Ok(a) => self.notice(&tf!("身代金 金貨{:.0}を受け取った", "Received a ransom of {:.0} gold", "收到赎金 金币{:.0}", a)),
                 Err(e) => self.notice(e),
             },
             Act::CloseOverlay => {
-                self.show_summon = false;
+                self.show_generals = false;
                 self.show_diplo = false;
                 self.show_help = false;
                 self.show_chron = false;
@@ -2541,7 +2609,7 @@ impl Game {
             self.buttons.clear();
             self.render_world_labels();
             if self.screen == Screen::Playing {
-                self.render_hero_labels();
+                self.render_general_labels();
                 self.render_build_queue();
             }
             // スマートフォン向け画面では、縦に収まらない一覧は指でなぞってスクロールする
@@ -2558,6 +2626,9 @@ impl Game {
                 }
             } else {
                 self.render_hud();
+                if !self.overlay_open() && !self.peace_pending() && self.world.game_over.is_none() {
+                    self.render_skill_notice();
+                }
                 if self.show_diplo {
                     self.scrolled(Self::render_diplo);
                 }
@@ -2570,8 +2641,8 @@ impl Game {
                 if self.show_market {
                     self.scrolled(Self::render_market);
                 }
-                if self.show_summon {
-                    self.scrolled(Self::render_summon);
+                if self.show_generals {
+                    self.scrolled(Self::render_generals);
                 }
                 if self.show_save {
                     self.scrolled(Self::render_save);
@@ -2689,7 +2760,7 @@ impl Game {
             }
             let nc = wd.nations[u.nation as usize].color;
             let ue = if (u.tribe as usize) < TRIBES.len() && TRIBES[u.tribe as usize].nomad { Era::Empire } else { era };
-            if u.hero != NONE {
+            if u.general != NONE {
                 g.circle(u.pos.x, u.pos.y + 0.15, 0.75, 16, [1.0, 0.85, 0.35, 0.35]);
                 g.ring(u.pos.x, u.pos.y + 0.15, 0.75, (2.0 * px).max(0.05), 16, [1.0, 0.85, 0.35, 0.95]);
             } else if u.divine {
@@ -2828,7 +2899,7 @@ impl Game {
                 carry: Option<usize>,
                 flip_x: bool,
                 hp_frac: Option<f32>,
-                hero: u8,
+                general: u8,
                 divine: bool,
             },
         }
@@ -3004,7 +3075,7 @@ impl Game {
                             carry,
                             flip_x,
                             hp_frac,
-                            hero: u.hero,
+                            general: u.general,
                             divine: u.divine,
                         },
                     ));
@@ -3075,8 +3146,8 @@ impl Game {
                             self.gfx.fill_round(sx - bw * 0.5, by, sx - bw * 0.5 + bw * f, by + 3.5, 1.5, [1.0 - f, 0.22 + 0.75 * f, 0.15, 0.95]);
                         }
                     }
-                    WorldItem::Unit { sx, sy, kind, nation, ut, pw, nc, carry, flip_x, hp_frac, hero, divine } => {
-                        let is_hero = (hero as usize) < HEROES.len();
+                    WorldItem::Unit { sx, sy, kind, nation, ut, pw, nc, carry, flip_x, hp_frac, general, divine } => {
+                        let is_hero = (general as usize) < GENERALS.len();
                         let scale = if is_hero {
                             if kind == UnitKind::Cavalry { 0.88 } else { 0.78 }
                         } else if divine {
@@ -3089,7 +3160,7 @@ impl Game {
                         let max_r = if is_hero { 27.0 } else if divine { 24.0 } else { 22.0 };
                         let r = (z * scale * (1.0 + 0.04 * (pw - 1.0).min(4.0))).clamp(7.5, max_r);
                         let u_bmp = if is_hero {
-                            self.art.period_hero(hero as usize, flip_x)
+                            self.art.general_sprite(general as usize, flip_x)
                         } else if divine {
                             self.art.divine_unit_sprite(kind, flip_x)
                         } else {
@@ -3802,12 +3873,17 @@ impl Game {
         } else {
             self.render_info(ix + 12.0, py + 12.0, iw - 24.0);
         }
-        // 英雄と捕虜の画面（何も選んでいないとき）
-        if self.sel.is_empty() && self.sel_b.is_empty() {
-            let mine = self.world.captives.iter().filter(|c| c.captor == pl).count();
-            let sub = if mine > 0 { tf!("捕虜{}人", "{} captive(s)", "俘虏{}人", mine) } else { t!("身代金", "ransom", "赎金").to_string() };
-            self.add_button(ix + iw - 176.0, h - 58.0, ix + iw - 14.0, h - 14.0, t!("英雄と捕虜", "Heroes", "英雄与俘虏"), &sub, 0, true, Act::Summon, t!("史実の英雄の一覧と、捕らえた英雄の身代金の請求（H）", "The historical heroes, and ransom demands for captured heroes (H)", "史实英雄一览，以及索要被俘英雄的赎金（H）"));
-        }
+        let captives = self.world.captives.iter().filter(|c| c.captor == pl).count();
+        let can_assign = self.production_selection().next().is_some();
+        let (label, sub, tip) = if can_assign {
+            (t!("将軍の割り当て", "Assign general", "分配将军"), String::new(),
+                t!("選択した施設で訓練する部隊の配属先を選ぶ（H）", "Choose who commands troops trained at the selected facilities (H)", "选择所选设施训练的部队归属（H）"))
+        } else {
+            let sub = if captives > 0 { tf!("捕虜{}人", "{} captive(s)", "俘虏{}人", captives) } else { String::new() };
+            (t!("将軍と捕虜", "Generals", "将军与俘虏"), sub,
+                t!("将軍への委任・固有スキル・身代金（H）", "Delegate troops, use skills, and demand ransoms (H)", "委任部队、发动技能与索要赎金（H）"))
+        };
+        self.add_button(ix + iw - 160.0, h - 44.0, ix + iw - 12.0, h - 9.0, label, &sub, 0, true, Act::Generals, tip);
 
         // スマートフォン：選択や建設場所選びを指で解く ✕
         if !self.show_corps && self.gfx.compact && (self.mode != Mode::Normal || !self.sel.is_empty() || !self.sel_b.is_empty()) {
@@ -3833,7 +3909,7 @@ impl Game {
         let cx0 = w - 388.0;
         self.art.draw_inset_box(&self.gfx, cx0, py + 6.0, w - 4.0, h - 4.0);
         self.art.draw_corner_ornaments(&self.gfx, cx0 + 2.0, py + 8.0, w - 6.0, h - 6.0, 11.0);
-        if !self.show_diplo && !self.show_help && !self.show_chron && !self.show_market && !self.show_summon && !self.show_save {
+        if !self.show_diplo && !self.show_help && !self.show_chron && !self.show_market && !self.show_generals && !self.show_save {
             self.render_commands(w - 382.0, py + 12.0);
         }
 
@@ -3911,8 +3987,8 @@ impl Game {
             self.art.draw_inset_box(&self.gfx, px0 - 2.0, py0 - 2.0, px0 + psz + 2.0, py0 + psz + 2.0);
             self.gfx.fill_circle(px0 + psz * 0.5, py0 + psz * 0.74, psz * 0.34, c4(nc, 0.42));
             self.gfx.stroke_circle(px0 + psz * 0.5, py0 + psz * 0.74, psz * 0.34, 1.5, c4(nc, 0.9));
-            let sprite_bmp = if (u.hero as usize) < HEROES.len() {
-                self.art.period_hero(u.hero as usize, false)
+            let sprite_bmp = if (u.general as usize) < GENERALS.len() {
+                self.art.general_portrait(u.general as usize)
             } else if u.divine {
                 self.art.divine_unit_sprite(u.kind, false).or_else(|| self.art.national_unit(u.nation as usize, u.ut, false))
             } else {
@@ -3929,9 +4005,9 @@ impl Game {
 
             let tx = x + 102.0;
             let tw = (wd - 102.0).max(100.0);
-            let title = if (u.hero as usize) < HEROES.len() {
-                let d = &HEROES[u.hero as usize];
-                tf!("英雄・{}（{}）【{}】", "Hero: {} ({}) [{}]", "英雄・{}（{}）【{}】", crate::lang::tx(d.name), crate::lang::tx(d.era), crate::lang::tx(n.name))
+            let title = if (u.general as usize) < GENERALS.len() {
+                let d = &GENERALS[u.general as usize];
+                tf!("将軍・{}（{}）【{}】", "General {} ({}) [{}]", "将军·{}（{}）【{}】", crate::lang::tx(d.name), crate::lang::tx(d.era), crate::lang::tx(n.name))
             } else if u.divine {
                 tf!("天の軍勢・{}", "Heavenly host: {}", "天之军势・{}", crate::lang::tx(u.def().name))
             } else if (u.tribe as usize) < TRIBES.len() {
@@ -3955,14 +4031,20 @@ impl Game {
                 self.order_text(u),
                 if u.carry > 0.5 { tf!("（{} {:.0}）", " ({} {:.0})", "（{} {:.0}）", res_name(u.carry_kind), u.carry) } else { String::new() }
             );
-            let desc = if (u.hero as usize) < HEROES.len() {
-                crate::lang::tx(HEROES[u.hero as usize].desc)
+            let desc = if (u.general as usize) < GENERALS.len() {
+                crate::lang::tx(GENERALS[u.general as usize].desc)
             } else if u.divine {
                 crate::lang::tx(u.def().desc)
             } else {
                 crate::lang::tx(u.def().desc)
             };
-            let lines = if u.kind.naval() { format!("{}\n{}", lines, tf!("乗船 {}/{}", "Aboard {}/{}", "载员 {}/{}", u.cargo.len(), SHIP_CAP)) } else { lines };
+            let lines = if let Some(d) = GENERALS.get(u.commander as usize) {
+                format!("{}\n{}", lines, tf!("指揮：{}", "Commanded by {}", "指挥：{}", crate::lang::tx(d.name)))
+            } else if u.kind.naval() {
+                format!("{}\n{}", lines, tf!("乗船 {}/{}", "Aboard {}/{}", "载员 {}/{}", u.cargo.len(), SHIP_CAP))
+            } else {
+                lines
+            };
             self.gfx.text_shadow(&title, tx, y + 2.0, tw, 28.0, Font::Big, tc);
             self.gfx.text(&lines, tx, y + 34.0, tw, 52.0, Font::Normal, tc);
             self.gfx.text(desc, x + 2.0, y + 106.0, wd, 38.0, Font::Small, [0.80, 0.76, 0.68, 1.0]);
@@ -4019,13 +4101,19 @@ impl Game {
             self.gfx.fill_rect(x + 1.0, y + 107.0, x + 1.0 + (bw - 2.0) * f, y + 113.0, [1.0 - f, 0.25 + 0.7 * f, 0.15, 1.0]);
             self.gfx.stroke_rect(x, y + 106.0, x + bw, y + 114.0, 1.0, [0.75, 0.62, 0.34, 0.9]);
         } else if self.sel_b.len() > 1 {
-            let queued: usize = self.sel_b.iter().filter_map(|&h| self.world.bld(h)).map(|b| b.queue.len()).sum();
+            let (queued, assigned, waiting) = self.production_selection().fold((0, 0, 0), |(queued, assigned, waiting), b| {
+                (queued + b.queue.len(), assigned + usize::from(b.commander != NONE), waiting + usize::from(self.world.reinforcement_waiting(b)))
+            });
             let title = tf!("兵営 ×{}", "Barracks ×{}", "兵营 ×{}", self.sel_b.len());
             let queue = tf!("訓練待ち {} 体", "{} units queued", "训练队列中有 {} 个单位", queued);
             self.gfx.text_shadow(&title, x, y, wd, 28.0, Font::Big, tc);
             self.gfx.text(&queue, x, y + 30.0, wd, 24.0, Font::Normal, tc);
-            self.gfx.text(t!("生産指示1回につき、各兵営で1体を予約します。", "Each production order queues one unit per barracks.", "每次生产指令在每座兵营预约一个单位。"),
-                x, y + 56.0, wd, 40.0, Font::Small, tc);
+            let detail = if assigned > 0 {
+                tf!("将軍に割り当て済み {} 施設　出隊待ち {} 施設", "{} assigned to generals · {} awaiting command slots", "已分配给将军 {} 座 · 等候配属 {} 座", assigned, waiting)
+            } else {
+                t!("生産指示1回につき、各兵営で1体を予約します。", "Each production order queues one unit per barracks.", "每次生产指令在每座兵营预约一个单位。").to_string()
+            };
+            self.gfx.text(&detail, x, y + 56.0, wd, 40.0, Font::Small, tc);
         } else if let Some(&bh) = self.sel_b.first() {
             let b = self.world.bld(bh).unwrap();
             let n = &self.world.nations[b.nation as usize];
@@ -4078,9 +4166,22 @@ impl Game {
                 }
             };
             let queue: Vec<(u8, f32)> = b.queue.iter().enumerate().map(|(i, &k)| (k, if i == 0 { b.queue_t / udef(k).time } else { 0.0 })).collect();
+            let waiting = self.world.reinforcement_waiting(b);
+            let command = GENERALS.get(b.commander as usize).map(|d| {
+                let name = crate::lang::tx(d.name);
+                let size = self.world.command_size(b.commander as usize);
+                let assignment = tf!("配属先　{}（{}/{}）", "Reinforces {} ({}/{})", "增援将军 {}（{}/{}）", name, size, COMMAND_LIMIT);
+                if waiting {
+                    let note = t!("配下が満員のため、訓練済みの部隊は待機中", "Trained troops are waiting for a free command slot", "部下已满，训练完毕的部队正在等候");
+                    format!("{}\n{}", assignment, note)
+                } else {
+                    assignment
+                }
+            });
             self.gfx.text_shadow(&title, tx, y, tw, 28.0, Font::Big, tc);
             self.gfx.text(&s, tx, y + 30.0, tw, 24.0, Font::Normal, tc);
-            self.gfx.text(desc, tx, y + 56.0, tw, 40.0, Font::Small, [0.80, 0.76, 0.68, 1.0]);
+            self.gfx.text(command.as_deref().unwrap_or(desc), tx, y + 56.0, tw, 40.0, Font::Small,
+                if waiting { [1.0, 0.76, 0.4, 1.0] } else { [0.80, 0.76, 0.68, 1.0] });
             for (i, (k, f)) in queue.iter().enumerate() {
                 let qx = tx + i as f32 * 44.0;
                 let qy = y + 98.0;
@@ -4089,7 +4190,8 @@ impl Game {
                     self.gfx.draw_bitmap(ubmp, qx + 2.0, qy + 2.0, qx + 38.0, qy + 38.0);
                 }
                 if *f > 0.0 {
-                    self.gfx.fill_rect(qx + 2.0, qy + 34.0, qx + 2.0 + 36.0 * f, qy + 38.0, [0.35, 0.9, 0.4, 1.0]);
+                    let color = if i == 0 && waiting { [1.0, 0.71, 0.24, 1.0] } else { [0.35, 0.9, 0.4, 1.0] };
+                    self.gfx.fill_rect(qx + 2.0, qy + 34.0, qx + 2.0 + 36.0 * f, qy + 38.0, color);
                 }
             }
         } else {
@@ -4464,7 +4566,7 @@ impl Game {
         let s = tf!("自国の国力 {:.0}　（国力は兵の能力・街・村・民・領土から算出）", "Our strength {:.0}  (from soldiers' power, cities, workers and land)", "我国国力 {:.0}　（国力由兵力、城邑、民、领土计算）", my);
         self.gfx.text(&s, x0 + 160.0, y0 + 16.0, pw - 370.0, 24.0, Font::Normal, [0.85, 0.82, 0.75, 1.0]);
         self.add_button(x0 + pw - 90.0, y0 + 10.0, x0 + pw - 14.0, y0 + 40.0, t!("閉じる", "Close", "关闭"), "", 0, true, Act::CloseOverlay, "");
-        self.add_button(x0 + pw - 196.0, y0 + 10.0, x0 + pw - 98.0, y0 + 40.0, t!("歴史 F3", "History F3", "历史 F3"), "", 0, true, Act::Chron, t!("英雄・諸子百家・政治指導者、反乱・簒奪の記録と各国の君主家", "Records of heroes, philosophers, statesmen, revolts and usurpations, and each state's ruling house", "英雄、诸子百家、政治家、叛乱与篡位的记录及各国君主家"));
+        self.add_button(x0 + pw - 196.0, y0 + 10.0, x0 + pw - 98.0, y0 + 40.0, t!("歴史 F3", "History F3", "历史 F3"), "", 0, true, Act::Chron, t!("将軍・諸子百家・政治指導者、反乱・簒奪の記録と各国の君主家", "Records of generals, philosophers, statesmen, revolts and usurpations, and each state's ruling house", "将军、诸子百家、政治家、叛乱与篡位的记录及各国君主家"));
         self.art.draw_inset_box(&self.gfx, x0 + 10.0, y0 + 48.0, x0 + pw - 10.0, y0 + ph - 10.0);
         let home = self.world.nations[pl].home;
         let mut list: Vec<usize> = (0..NATIONS.len()).filter(|&i| i != pl && self.world.nations[i].alive).collect();
@@ -4535,23 +4637,23 @@ impl Game {
         if let Some(ic) = &self.art.cmd_icons[CmdIcon::Diplo as usize] {
             self.gfx.draw_bitmap(ic, x0 + 16.0, y0 + 8.0, x0 + 48.0, y0 + 40.0);
         }
-        if let Some((hero, amount)) = q.ransom {
+        if let Some((general, amount)) = q.ransom {
             self.gfx.text_shadow(t!("身代金の請求", "Ransom demanded", "索要赎金"), x0 + 56.0, y0 + 10.0, 260.0, 34.0, Font::Big, [1.0, 0.85, 0.5, 1.0]);
             self.art.draw_inset_box(&self.gfx, x0 + 12.0, y0 + 48.0, x0 + pw - 12.0, y0 + ph - 62.0);
             let n = &self.world.nations[o];
             self.gfx.fill_rect(x0 + 24.0, y0 + 62.0, x0 + 40.0, y0 + 78.0, c4(n.color, 1.0));
-            let s = tf!("{0} が {1} の身代金として金貨{2:.0}を求めてきた", "{0} demands {2:.0} gold as ransom for {1}", "{0}索要金币{2:.0}作为{1}的赎金", crate::lang::tx(n.name), crate::lang::tx(HEROES[hero].name), amount);
+            let s = tf!("{0} が {1} の身代金として金貨{2:.0}を求めてきた", "{0} demands {2:.0} gold as ransom for {1}", "{0}索要金币{2:.0}作为{1}的赎金", crate::lang::tx(n.name), crate::lang::tx(GENERALS[general].name), amount);
             self.gfx.text(&s, x0 + 48.0, y0 + 58.0, pw - 70.0, 48.0, Font::Normal, [0.95, 0.92, 0.85, 1.0]);
             let coin = self.world.nations[pl].coin;
             let s = tf!("自国の金貨 {:.0}
-払えば英雄は自国の街に戻る（史実の没年までは）。払わなければ捕虜のまま。", "Our gold: {:.0}
-Pay and the hero returns to one of our towns (until their historical death). Refuse and they stay a captive.", "我国金币 {:.0}
-支付后英雄将回到我国城镇（直至史实卒年）。拒付则仍为俘虏。", coin);
+払えば将軍は自国の街に戻る（史実の没年までは）。払わなければ捕虜のまま。", "Our gold: {:.0}
+Pay and the general returns to one of our towns (until their historical death). Refuse and they stay a captive.", "我国金币 {:.0}
+支付后将军将回到我国城镇（直至史实卒年）。拒付则仍为俘虏。", coin);
             self.gfx.text(&s, x0 + 24.0, y0 + 110.0, pw - 48.0, 76.0, Font::Small, [0.82, 0.8, 0.74, 1.0]);
             let bw = (pw - 60.0) / 2.0;
             let by = y0 + ph - 52.0;
             let lbl = tf!("払う（金貨{:.0}）", "Pay ({:.0} gold)", "支付（金币{:.0}）", amount);
-            self.add_button(x0 + 20.0, by, x0 + 20.0 + bw, by + 38.0, &lbl, "", 'Y' as u32, coin >= amount, Act::PeaceAnswer(true), t!("身代金を払って英雄を取り戻す（Y）", "Pay the ransom and get the hero back (Y)", "支付赎金赎回英雄（Y）"));
+            self.add_button(x0 + 20.0, by, x0 + 20.0 + bw, by + 38.0, &lbl, "", 'Y' as u32, coin >= amount, Act::PeaceAnswer(true), t!("身代金を払って将軍を取り戻す（Y）", "Pay the ransom and get the general back (Y)", "支付赎金赎回将军（Y）"));
             self.add_button(x0 + 40.0 + bw, by, x0 + 40.0 + 2.0 * bw, by + 38.0, t!("払わない", "Refuse", "拒付"), "", 'N' as u32, true, Act::PeaceAnswer(false), t!("身代金を払わない（N）", "Refuse to pay (N)", "拒付赎金（N）"));
             return;
         }
@@ -4605,9 +4707,9 @@ Pay and the hero returns to one of our towns (until their historical death). Ref
             "", 0, true, Act::RefreshCache, "");
         self.art.draw_inset_box(&self.gfx, x0 + 14.0, y0 + 46.0, x0 + pw - 14.0, y0 + ph - 14.0);
         let text = t!(
-            "■ 目的　1337年、百年戦争が始まる。フランスなら、1453年（史実で戦が終わった年）が暮れるまでに、大陸（ブリテン島の外）からイングランドの街をすべて取り除けば勝利。イングランドなら、フランスの街をすべて取れば勝利。どちらも果たせなければ、ジャンヌ・ダルクの亡霊が天使の軍勢を引き連れて現れ、5年のうちに両国を滅ぼす（敗北）。時間は1年＝30秒（1415年のランカスター朝の戦争からは39秒）。\n\n■ 街と村　主要な街は最初からあり、新しく築けない。街は攻め落とすか、諸侯の寝返り・同盟で持ち主が変わる。民は「村」（E）を自国領内に建てられる。村は糧を生み、資源の運び先になり、民の上限を1、兵の上限を3上げる。\n■ 略奪　敵の村を攻めて壊すと略奪になり、糧・木・鉄・金貨を奪える（イングランドは騎行で多く奪う）。スコットランド軍や大傭兵団も村を荒らす。\n■ 諸侯　街にはそれぞれ治める諸侯がいる（フランドル、ブルターニュ、ナバラ王、ブルゴーニュ公、ガスコーニュ諸侯、パリ市民、シャンパーニュの諸都市、ウェールズなど）。史実の年に諸侯が寝返ったり同盟したりすると、その街はもう一方の王に付く（たとえば1419年のブルゴーニュ公の同盟、1435年のアラスの和約）。ジャンヌ・ダルクがいれば1429年にシャンパーニュの街が王太子に城門を開く。\n\n■ 資源　糧（田）・木（森）・鉄（鉱山）。民が街や村へ運ぶ。街と村からも税が入る。金貨は商人の税・略奪・身代金で得る。\n■ ユニット　数には上限がある（街と村の数で増える）。「訓練／教化」で一体ごとの能力を高められる。兵は糧を食べる（維持費）。\n　歩兵（槍）＞騎兵＞弓兵＞歩兵 の相性。イングランドのロングボウ兵は射程が長く騎兵に強い。フランス騎士の突撃は重い。1375年からは大砲、1445年からは勅令隊、1448年からはフラン・アルシェが加わる。\n■ 英雄　エドワード黒太子、デュ・ゲクラン、ヘンリー5世、ジャンヌ・ダルク、タルボットなど、実在の英雄が史実の年に現れる。英雄のそばの兵は攻撃が上がる。英雄は史実の没年を越えて生きられない。\n■ 身代金　討たれた英雄は捕らえられる。捕らえた英雄は「英雄と捕虜」（H）から相手国に身代金を請求できる。自国の英雄が捕らえられると、相手国が身代金を求めてくる。ジャンヌ・ダルクだけは身代金で救えない。\n■ 船と海　海峡を渡るには船が要る。イングランドは港（海辺）でコグ船を造る。フランスは船を造れず、交易画面（F4）でジェノヴァ（1369年からはカスティーリャも）のガレー船を雇う。海の向こうへ移動・攻撃を命じれば、兵は岸で待ち、船が自動で運ぶ（1隻に6人）。\n\n■ 外交　F2で外交画面。両国は最初から戦っている。休戦（ブレティニー、ルランゲムなど）の申し入れは受けるか退けるか選べる。\n■ スコットランド　国ではないが、史実の時期（ネヴィルズ・クロス、オッターバーン、ホミルドン・ヒルなど）にイングランドの北へ攻め込む。1419年と1424年にはフランスに兵を送る。\n■ 黒死病・反乱　疫病（1348年）や反乱（ジャックリー、ワット・タイラー）で民と兵を失う。\n■ 要塞　民だけを選ぶと「要塞（R）」で築ける。数は「1＋街の数÷3」まで（最大6）。\n■ 交易（F4）　商人は領内を通るだけで金貨を納める。遠方の商人は羊毛の道・ワインの道・イタリア商人・ハンザ商人の先に来る。金貨で資源を買い、傭兵を雇える。\n■ 指揮中は時が止まる　自国の部隊を選ぶと時間が止まり、命令を出すと進む。\n■ 戦場の霧　自国の民・兵・建物の周りしか見えない。ユニットを選択して「探索」（X）を押すと、手分けして未踏の地を調べる。\n\n■ 操作\n軍事ユニットを2体以上選択し、「軍団」（J）から編成。軍団番号で呼び出し、Aで進軍先を指定、Dで領内の迎撃・防衛集結を命じる。\n　左クリック：選択　ドラッグ：範囲選択　ダブルクリック：同種を全選択（完成済みの兵営も画面内で一括選択・生産）　Shift：追加選択\n　右クリック：移動／攻撃／採集／建設の手伝い／乗船（兵で船を）／上陸（船で陸を）　建物選択中の右クリック：集合地点\n　A：進軍　S：停止　T：訓練・教化　C：兵⇔民（船は上陸）　Q/W/E…：建設・訓練　H：英雄と捕虜\n　Ctrl を押しながら建物を置く：建設の予約\n　Ctrl+数字：部隊登録　数字：部隊呼び出し　.：待機中の民　Home：都へ\n　ホイール：拡大縮小　中ボタンドラッグ・矢印キー・画面端：スクロール　ミニマップクリック：移動\n　Space：一時停止　＋／－：速度　Esc：告知を閉じる・取り消し　F5：記録　F11：全画面　Ctrl＋＋／Ctrl＋−：文字の大きさ",
-            "■ Goal  The Hundred Years' War begins in 1337. As France, win by removing every English town from the Continent (outside Great Britain) before the end of 1453, the year the war historically ended. As England, win by taking every French town. If neither happens, the ghost of Joan of Arc appears with a host of angels and destroys both kingdoms within 5 years (defeat). One year = 30 s (39 s from the Lancastrian War of 1415).\n\n■ Towns and villages  The great towns exist from the start and cannot be founded. Towns change hands by siege, or when their lords change sides or make alliances. Workers can build Villages (E) inside your territory: they produce food, receive resources and raise the worker limit by 1 and soldier limit by 3.\n■ Plunder  Attack and destroy an enemy village to plunder it for food, wood, iron and gold (England takes more on the chevauchée). The Scots and the Great Companies ravage villages too.\n■ Lords  Every town has a lord (Flanders, Brittany, the King of Navarre, the Duke of Burgundy, the Gascon lords, the citizens of Paris, the towns of Champagne, Wales...). When a lord changes sides or makes an alliance in the historical year, those towns go over to the other king (for example Burgundy's alliance with England in 1419 and the Congress of Arras in 1435). If Joan of Arc is alive in 1429, the towns of Champagne open their gates to the Dauphin.\n\n■ Resources  Food (fields), wood (forests), iron (mines). Workers carry them to towns and villages, which also pay taxes. Gold comes from merchant taxes, plunder and ransoms.\n■ Units  There is a limit (raised by towns and villages). Train / Educate raises each unit's power. Soldiers eat food (upkeep).\n  Counters: infantry (spears) > cavalry > archers > infantry. English longbowmen shoot far and are deadly to cavalry; the French knights' charge hits hardest. Cannon arrive in 1375, the Compagnies d'ordonnance in 1445 and the francs-archers in 1448.\n■ Heroes  Real heroes — the Black Prince, Du Guesclin, Henry V, Joan of Arc, Talbot and more — appear in their historical years. Troops near a hero attack harder. No hero lives past their historical death.\n■ Ransom  A defeated hero is captured. Demand a ransom for your captives from the enemy on the Heroes screen (H). If one of your heroes is captured, the enemy demands a ransom from you. Only Joan of Arc cannot be ransomed.\n■ Ships and the sea  Crossing the Channel needs ships. England builds cogs at a Harbor on the coast. France cannot build ships and hires Genoese galleys (and Castilian ones from 1369) on the Trade screen (F4). Order troops across the sea and they wait on the shore while ships ferry them automatically (6 per ship).\n\n■ Diplomacy  F2 opens Diplomacy. The two kingdoms are at war from the start. You may accept or refuse historical truces (Brétigny, Leulinghem...).\n■ Scotland  Not a kingdom in this game, but in its historical years (Neville's Cross, Otterburn, Homildon Hill...) it invades the north of England, and in 1419 and 1424 it sends troops to France.\n■ Plague and revolt  The Black Death (1348) and revolts (the Jacquerie, Wat Tyler) cost workers and soldiers.\n■ Forts  With only workers selected, press Fort (R). You may have 1 + towns ÷ 3 of them (6 at most).\n■ Trade (F4)  Merchants pay gold just by passing through your land. Foreign merchants come by the Wool Road, the Wine Road, the Italian and the Hanseatic routes. Gold buys resources and mercenaries.\n■ Time stops while commanding  Selecting your own units stops time; it resumes when you give an order.\n■ Fog of war  You see only around your own workers, soldiers and buildings. Select units and press Explore (X) to scout different areas of unexplored land.\n\n■ Controls\nSelect at least two military units and open Corps (J) to form a corps. Recall it by its button, then press A and pick an advance destination, or press D to intercept intruders or rally for defense.\n  Left click: select   Drag: box select   Double click: select all of a type (completed barracks on screen can train together)   Shift: add to selection\n  Right click: move / attack / gather / help build / board (troops on a ship) / land (ship on land)   Right click with a building selected: rally point\n  A: attack-move   S: stop   T: train / educate   C: soldier ⇔ worker (ships: land troops)   Q/W/E...: build / train   H: heroes & captives\n  Hold Ctrl while placing buildings: reserve builds\n  Ctrl+number: save group   Number: recall group   .: idle worker   Home: go to capital\n  Wheel: zoom   Middle drag / arrow keys / screen edge: scroll   Minimap click: jump\n  Space: pause   + / -: speed   Esc: close notice / cancel   F5: save / load   F11: fullscreen   Ctrl++ / Ctrl+−: text size",
-            "■ 目标　百年战争始于1337年。若为法兰西，须在1453年（史实中战争结束之年）年底之前，将英格兰的城镇全部逐出大陆（大不列颠岛以外）即获胜。若为英格兰，夺取法兰西全部城镇即获胜。若双方都未能达成，贞德的亡灵将率领天使大军现身，5年之内毁灭两国（败北）。1年＝30秒（1415年兰开斯特王朝战争起为39秒）。\n\n■ 城镇与村庄　主要城镇一开始就存在，无法新建。城镇可通过攻城，或因诸侯倒戈、结盟而易主。民可在己方领土内建造“村庄”（E）：产粮、接收资源，并使民的上限+1、兵的上限+3。\n■ 劫掠　攻击并摧毁敌方村庄即为劫掠，可夺取粮、木、铁与金币（英格兰在骑行中夺得更多）。苏格兰军与大雇佣兵团也会蹂躏村庄。\n■ 诸侯　每座城镇都有其领主（佛兰德斯、布列塔尼、纳瓦拉国王、勃艮第公爵、加斯科涅诸侯、巴黎市民、香槟诸城、威尔士等）。诸侯在史实年份倒戈或结盟时，其城镇便归附另一位国王（例如1419年勃艮第公爵与英格兰结盟、1435年阿拉斯和约）。若贞德在世，1429年香槟诸城会向王太子打开城门。\n\n■ 资源　粮（田）・木（森林）・铁（矿山）。民将其运往城镇或村庄，城镇与村庄也会缴税。金币来自商人税、劫掠与赎金。\n■ 单位　数量有上限（随城镇与村庄增加）。“训练／教化”可提升每个单位的能力。士兵会消耗粮（维持费）。\n　步兵（枪）＞骑兵＞弓兵＞步兵 的克制关系。英格兰长弓兵射程远、克制骑兵；法兰西骑士的冲锋最为沉重。1375年起有大炮，1445年起有敕令骑士团，1448年起有自由弓兵。\n■ 英雄　黑太子、迪盖克兰、亨利五世、贞德、塔尔博特等真实英雄会在史实年份登场。英雄身边的士兵攻击提升。英雄无法活过史实卒年。\n■ 赎金　被击败的英雄会被俘。可在“英雄与俘虏”（H）界面向敌国索要赎金。己方英雄被俘时，敌国会索要赎金。唯有贞德无法用赎金赎回。\n■ 船与海　渡过海峡需要船。英格兰可在海边的港口建造柯克船。法兰西无法造船，需在贸易界面（F4）雇佣热那亚（1369年起还有卡斯蒂利亚）的桨帆船。命令部队前往海对岸，士兵会在岸边等待，船只自动运送（每船6人）。\n\n■ 外交　F2打开外交界面。两国一开始就处于交战状态。可选择接受或拒绝史实中的休战（布雷蒂尼、勒兰冈等）。\n■ 苏格兰　本作中不作为国家，但会在史实时期（内维尔十字、奥特本、霍米尔顿山等）入侵英格兰北部，并于1419年与1424年派兵援助法兰西。\n■ 黑死病与叛乱　瘟疫（1348年）与叛乱（扎克雷起义、瓦特·泰勒起义）会使民与士兵减少。\n■ 要塞　只选中民时按“要塞（R）”即可修建。数量上限为“1＋城镇数÷3”（最多6座）。\n■ 贸易（F4）　商人仅途经领内即缴纳金币。远方商人经羊毛之路、葡萄酒之路、意大利商人与汉萨商人之路而来。金币可购买资源与雇佣佣兵。\n■ 指挥中时间停止　选中己方部队时时间停止，下达命令后继续。\n■ 战争迷雾　只能看到己方民、士兵与建筑周围。选中单位后按“探索”（X），各单位会分头侦察未知区域。\n\n■ 操作\n选中至少两个己方军事单位，从“军团”（J）组建。点击军团编号召回，按 A 指定进军目标，按 D 迎击入侵者或集结防守。\n　左键：选择　拖动：框选　双击：选择全部同类（可选中屏幕内已完工的兵营并批量生产）　Shift：追加选择\n　右键：移动／攻击／采集／协助建造／登船（士兵点船）／登陆（船点陆地）　选中建筑时右键：集结点\n　A：进军　S：停止　T：训练・教化　C：兵⇔民（船为登陆）　Q/W/E…：建造・训练　H：英雄与俘虏\n　按住 Ctrl 放置建筑：预约建造\n　Ctrl+数字：编队　数字：调出编队　.：空闲的民　Home：回到都城\n　滚轮：缩放　中键拖动・方向键・屏幕边缘：滚动　点击小地图：移动\n　Space：暂停　＋／－：速度　Esc：关闭通知・取消　F5：存档　F11：全屏　Ctrl＋＋／Ctrl＋−：文字大小"
+            "■ 目的　1337年、百年戦争が始まる。フランスなら、1453年（史実で戦が終わった年）が暮れるまでに、大陸（ブリテン島の外）からイングランドの街をすべて取り除けば勝利。イングランドなら、フランスの街をすべて取れば勝利。どちらも果たせなければ、ジャンヌ・ダルクの亡霊が天使の軍勢を引き連れて現れ、5年のうちに両国を滅ぼす（敗北）。時間は1年＝30秒（1415年のランカスター朝の戦争からは39秒）。\n\n■ 街と村　主要な街は最初からあり、新しく築けない。街は攻め落とすか、諸侯の寝返り・同盟で持ち主が変わる。民は「村」（E）を自国領内に建てられる。村は糧を生み、資源の運び先になり、民の上限を1、兵の上限を3上げる。\n■ 略奪　敵の村を攻めて壊すと略奪になり、糧・木・鉄・金貨を奪える（イングランドは騎行で多く奪う）。スコットランド軍や大傭兵団も村を荒らす。\n■ 諸侯　街にはそれぞれ治める諸侯がいる（フランドル、ブルターニュ、ナバラ王、ブルゴーニュ公、ガスコーニュ諸侯、パリ市民、シャンパーニュの諸都市、ウェールズなど）。史実の年に諸侯が寝返ったり同盟したりすると、その街はもう一方の王に付く（たとえば1419年のブルゴーニュ公の同盟、1435年のアラスの和約）。ジャンヌ・ダルクがいれば1429年にシャンパーニュの街が王太子に城門を開く。\n\n■ 資源　糧（田）・木（森）・鉄（鉱山）。民が街や村へ運ぶ。街と村からも税が入る。金貨は商人の税・略奪・身代金で得る。\n■ ユニット　数には上限がある（街と村の数で増える）。「訓練／教化」で一体ごとの能力を高められる。兵は糧を食べる（維持費）。\n　歩兵（槍）＞騎兵＞弓兵＞歩兵 の相性。イングランドのロングボウ兵は射程が長く騎兵に強い。フランス騎士の突撃は重い。1375年からは大砲、1445年からは勅令隊、1448年からはフラン・アルシェが加わる。\n■ 将軍　史実の年に25人の将軍が登場する。陸上の戦闘部隊を選んで「将軍と捕虜」（H）を開くと、将軍1人に12体まで委任できる。配下は自動で行動し、将軍の固有スキルを受ける。部隊を直轄に戻すには、直接移動・攻撃を命じるか、一覧の返還ボタンを使う。兵営を選んでHを押すと、そこで訓練した部隊の配属先を選べる。満員なら、出隊は配下に空きが出るまで待つ。\n■ 身代金　討たれた将軍は捕らえられる。捕らえた将軍は「将軍と捕虜」（H）から相手国に身代金を請求できる。自国の将軍が捕らえられると、相手国が身代金を求めてくる。ジャンヌ・ダルクだけは身代金で救えない。\n■ 船と海　海峡を渡るには船が要る。イングランドは港（海辺）でコグ船を造る。フランスは船を造れず、交易画面（F4）でジェノヴァ（1369年からはカスティーリャも）のガレー船を雇う。海の向こうへ移動・攻撃を命じれば、兵は岸で待ち、船が自動で運ぶ（1隻に6人）。\n\n■ 外交　F2で外交画面。両国は最初から戦っている。休戦（ブレティニー、ルランゲムなど）の申し入れは受けるか退けるか選べる。\n■ スコットランド　国ではないが、史実の時期（ネヴィルズ・クロス、オッターバーン、ホミルドン・ヒルなど）にイングランドの北へ攻め込む。1419年と1424年にはフランスに兵を送る。\n■ 黒死病・反乱　疫病（1348年）や反乱（ジャックリー、ワット・タイラー）で民と兵を失う。\n■ 要塞　民だけを選ぶと「要塞（R）」で築ける。数は「1＋街の数÷3」まで（最大6）。\n■ 交易（F4）　商人は領内を通るだけで金貨を納める。遠方の商人は羊毛の道・ワインの道・イタリア商人・ハンザ商人の先に来る。金貨で資源を買い、傭兵を雇える。\n■ 指揮中は時が止まる　自国の部隊を選ぶと時間が止まり、命令を出すと進む。\n■ 戦場の霧　自国の民・兵・建物の周りしか見えない。ユニットを選択して「探索」（X）を押すと、手分けして未踏の地を調べる。\n\n■ 操作\n軍事ユニットを2体以上選択し、「軍団」（J）から編成。軍団番号で呼び出し、Aで進軍先を指定、Dで領内の迎撃・防衛集結を命じる。\n　左クリック：選択　ドラッグ：範囲選択　ダブルクリック：同種を全選択（完成済みの兵営も画面内で一括選択・生産）　Shift：追加選択\n　右クリック：移動／攻撃／採集／建設の手伝い／乗船（兵で船を）／上陸（船で陸を）　建物選択中の右クリック：集合地点\n　A：進軍　S：停止　T：訓練・教化　C：兵⇔民（船は上陸）　Q/W/E…：建設・訓練　H：将軍と捕虜\n　Ctrl を押しながら建物を置く：建設の予約\n　Ctrl+数字：部隊登録　数字：部隊呼び出し　.：待機中の民　Home：都へ\n　ホイール：拡大縮小　中ボタンドラッグ・矢印キー・画面端：スクロール　ミニマップクリック：移動\n　Space：一時停止　＋／－：速度　Esc：告知を閉じる・取り消し　F5：記録　F11：全画面　Ctrl＋＋／Ctrl＋−：文字の大きさ",
+            "■ Goal  The Hundred Years' War begins in 1337. As France, win by removing every English town from the Continent (outside Great Britain) before the end of 1453, the year the war historically ended. As England, win by taking every French town. If neither happens, the ghost of Joan of Arc appears with a host of angels and destroys both kingdoms within 5 years (defeat). One year = 30 s (39 s from the Lancastrian War of 1415).\n\n■ Towns and villages  The great towns exist from the start and cannot be founded. Towns change hands by siege, or when their lords change sides or make alliances. Workers can build Villages (E) inside your territory: they produce food, receive resources and raise the worker limit by 1 and soldier limit by 3.\n■ Plunder  Attack and destroy an enemy village to plunder it for food, wood, iron and gold (England takes more on the chevauchée). The Scots and the Great Companies ravage villages too.\n■ Lords  Every town has a lord (Flanders, Brittany, the King of Navarre, the Duke of Burgundy, the Gascon lords, the citizens of Paris, the towns of Champagne, Wales...). When a lord changes sides or makes an alliance in the historical year, those towns go over to the other king (for example Burgundy's alliance with England in 1419 and the Congress of Arras in 1435). If Joan of Arc is alive in 1429, the towns of Champagne open their gates to the Dauphin.\n\n■ Resources  Food (fields), wood (forests), iron (mines). Workers carry them to towns and villages, which also pay taxes. Gold comes from merchant taxes, plunder and ransoms.\n■ Units  There is a limit (raised by towns and villages). Train / Educate raises each unit's power. Soldiers eat food (upkeep).\n  Counters: infantry (spears) > cavalry > archers > infantry. English longbowmen shoot far and are deadly to cavalry; the French knights' charge hits hardest. Cannon arrive in 1375, the Compagnies d'ordonnance in 1445 and the francs-archers in 1448.\n■ Generals  Twenty-five generals appear in their historical years. Select land troops and open Generals & Captives (H) to delegate up to 12 units per general. Delegated troops take orders from their general and benefit from their skill. Issue a direct move or attack order, or use Recall in the roster, to take command back. Select a barracks and press H to assign troops trained there to a general. When their command is full, trained troops wait at the barracks for a free slot.\n■ Ransom  A defeated general is captured. Demand a ransom for your captives from the enemy on the Generals & Captives screen (H). If one of your generals is captured, the enemy demands a ransom from you. Only Joan of Arc cannot be ransomed.\n■ Ships and the sea  Crossing the Channel needs ships. England builds cogs at a Harbor on the coast. France cannot build ships and hires Genoese galleys (and Castilian ones from 1369) on the Trade screen (F4). Order troops across the sea and they wait on the shore while ships ferry them automatically (6 per ship).\n\n■ Diplomacy  F2 opens Diplomacy. The two kingdoms are at war from the start. You may accept or refuse historical truces (Brétigny, Leulinghem...).\n■ Scotland  Not a kingdom in this game, but in its historical years (Neville's Cross, Otterburn, Homildon Hill...) it invades the north of England, and in 1419 and 1424 it sends troops to France.\n■ Plague and revolt  The Black Death (1348) and revolts (the Jacquerie, Wat Tyler) cost workers and soldiers.\n■ Forts  With only workers selected, press Fort (R). You may have 1 + towns ÷ 3 of them (6 at most).\n■ Trade (F4)  Merchants pay gold just by passing through your land. Foreign merchants come by the Wool Road, the Wine Road, the Italian and the Hanseatic routes. Gold buys resources and mercenaries.\n■ Time stops while commanding  Selecting your own units stops time; it resumes when you give an order.\n■ Fog of war  You see only around your own workers, soldiers and buildings. Select units and press Explore (X) to scout different areas of unexplored land.\n\n■ Controls\nSelect at least two military units and open Corps (J) to form a corps. Recall it by its button, then press A and pick an advance destination, or press D to intercept intruders or rally for defense.\n  Left click: select   Drag: box select   Double click: select all of a type (completed barracks on screen can train together)   Shift: add to selection\n  Right click: move / attack / gather / help build / board (troops on a ship) / land (ship on land)   Right click with a building selected: rally point\n  A: attack-move   S: stop   T: train / educate   C: soldier ⇔ worker (ships: land troops)   Q/W/E...: build / train   H: generals & captives\n  Hold Ctrl while placing buildings: reserve builds\n  Ctrl+number: save group   Number: recall group   .: idle worker   Home: go to capital\n  Wheel: zoom   Middle drag / arrow keys / screen edge: scroll   Minimap click: jump\n  Space: pause   + / -: speed   Esc: close notice / cancel   F5: save / load   F11: fullscreen   Ctrl++ / Ctrl+−: text size",
+            "■ 目标　百年战争始于1337年。若为法兰西，须在1453年（史实中战争结束之年）年底之前，将英格兰的城镇全部逐出大陆（大不列颠岛以外）即获胜。若为英格兰，夺取法兰西全部城镇即获胜。若双方都未能达成，贞德的亡灵将率领天使大军现身，5年之内毁灭两国（败北）。1年＝30秒（1415年兰开斯特王朝战争起为39秒）。\n\n■ 城镇与村庄　主要城镇一开始就存在，无法新建。城镇可通过攻城，或因诸侯倒戈、结盟而易主。民可在己方领土内建造“村庄”（E）：产粮、接收资源，并使民的上限+1、兵的上限+3。\n■ 劫掠　攻击并摧毁敌方村庄即为劫掠，可夺取粮、木、铁与金币（英格兰在骑行中夺得更多）。苏格兰军与大雇佣兵团也会蹂躏村庄。\n■ 诸侯　每座城镇都有其领主（佛兰德斯、布列塔尼、纳瓦拉国王、勃艮第公爵、加斯科涅诸侯、巴黎市民、香槟诸城、威尔士等）。诸侯在史实年份倒戈或结盟时，其城镇便归附另一位国王（例如1419年勃艮第公爵与英格兰结盟、1435年阿拉斯和约）。若贞德在世，1429年香槟诸城会向王太子打开城门。\n\n■ 资源　粮（田）・木（森林）・铁（矿山）。民将其运往城镇或村庄，城镇与村庄也会缴税。金币来自商人税、劫掠与赎金。\n■ 单位　数量有上限（随城镇与村庄增加）。“训练／教化”可提升每个单位的能力。士兵会消耗粮（维持费）。\n　步兵（枪）＞骑兵＞弓兵＞步兵 的克制关系。英格兰长弓兵射程远、克制骑兵；法兰西骑士的冲锋最为沉重。1375年起有大炮，1445年起有敕令骑士团，1448年起有自由弓兵。\n■ 将军　25位将军在史实年份登场。选中陆战部队并打开「将军与俘虏」（H），每位将军最多可指挥12个单位。部下会自主执行战术并获得将军技能效果。直接下达移动或攻击命令，或在名册中收回部队，即可恢复直辖。选中兵营后按H，即可为在此训练的部队分配将军。部下已满时，训练完毕的部队会留在兵营等候空位。\n■ 赎金　被击败的将军会被俘。可在“将军与俘虏”（H）界面向敌国索要赎金。己方将军被俘时，敌国会索要赎金。唯有贞德无法用赎金赎回。\n■ 船与海　渡过海峡需要船。英格兰可在海边的港口建造柯克船。法兰西无法造船，需在贸易界面（F4）雇佣热那亚（1369年起还有卡斯蒂利亚）的桨帆船。命令部队前往海对岸，士兵会在岸边等待，船只自动运送（每船6人）。\n\n■ 外交　F2打开外交界面。两国一开始就处于交战状态。可选择接受或拒绝史实中的休战（布雷蒂尼、勒兰冈等）。\n■ 苏格兰　本作中不作为国家，但会在史实时期（内维尔十字、奥特本、霍米尔顿山等）入侵英格兰北部，并于1419年与1424年派兵援助法兰西。\n■ 黑死病与叛乱　瘟疫（1348年）与叛乱（扎克雷起义、瓦特·泰勒起义）会使民与士兵减少。\n■ 要塞　只选中民时按“要塞（R）”即可修建。数量上限为“1＋城镇数÷3”（最多6座）。\n■ 贸易（F4）　商人仅途经领内即缴纳金币。远方商人经羊毛之路、葡萄酒之路、意大利商人与汉萨商人之路而来。金币可购买资源与雇佣佣兵。\n■ 指挥中时间停止　选中己方部队时时间停止，下达命令后继续。\n■ 战争迷雾　只能看到己方民、士兵与建筑周围。选中单位后按“探索”（X），各单位会分头侦察未知区域。\n\n■ 操作\n选中至少两个己方军事单位，从“军团”（J）组建。点击军团编号召回，按 A 指定进军目标，按 D 迎击入侵者或集结防守。\n　左键：选择　拖动：框选　双击：选择全部同类（可选中屏幕内已完工的兵营并批量生产）　Shift：追加选择\n　右键：移动／攻击／采集／协助建造／登船（士兵点船）／登陆（船点陆地）　选中建筑时右键：集结点\n　A：进军　S：停止　T：训练・教化　C：兵⇔民（船为登陆）　Q/W/E…：建造・训练　H：将军与俘虏\n　按住 Ctrl 放置建筑：预约建造\n　Ctrl+数字：编队　数字：调出编队　.：空闲的民　Home：回到都城\n　滚轮：缩放　中键拖动・方向键・屏幕边缘：滚动　点击小地图：移动\n　Space：暂停　＋／－：速度　Esc：关闭通知・取消　F5：存档　F11：全屏　Ctrl＋＋／Ctrl＋−：文字大小"
         );
         // 入りきらなければ小さい字にする
         let f = if self.gfx.measure_h(text, Font::Normal, pw - 48.0) > ph - 64.0 { Font::Small } else { Font::Normal };

@@ -58,7 +58,7 @@ impl Game {
         w.usize(NATIONS.len());
         w.usize(HISTORY.len());
         w.usize(TRIBES.len());
-        w.usize(HEROES.len());
+        w.usize(GENERALS.len());
         w.u32(self.seed);
         // 画面の状態
         w.f32(self.cam.x);
@@ -91,7 +91,7 @@ impl Game {
         if ver != SAVE_VERSION {
             return Err(tf!("記録の形式が違う（記録は第{}版、このゲームは第{}版）", "Different save format (the save is version {}, this game is version {})", "存档格式不同（存档为第{}版，本游戏为第{}版）", ver, SAVE_VERSION));
         }
-        let dims = [MAP_W, MAP_H, NATIONS.len(), HISTORY.len(), TRIBES.len(), HEROES.len()];
+        let dims = [MAP_W, MAP_H, NATIONS.len(), HISTORY.len(), TRIBES.len(), GENERALS.len()];
         for d in dims {
             if r.usize()? != d {
                 return Err(t!("別の版のゲームで作られた記録で、読み込めない", "This save was made by another version of the game and cannot be loaded", "该存档由其他版本的游戏创建，无法读取").into());
@@ -159,7 +159,7 @@ impl Game {
         self.show_help = false;
         self.show_chron = false;
         self.show_market = false;
-        self.show_summon = false;
+        self.show_generals = false;
         self.show_save = false;
         self.overlay_ver = u32::MAX;
         self.minimap_ver = u32::MAX;
@@ -201,7 +201,7 @@ impl Game {
         let blds = w.blds.iter().filter(|b| b.alive).count();
         let screen = if self.screen == Screen::Playing { "対局" } else { "題字" };
         format!(
-            "画面={} 種={} 年={} 自国={} 民={} 兵={} 街={} 速度={} 停止={} 英雄={} 降臨={} チュートリアル={} 決着={} 選択={} 全ユニット={} 全建物={} 言語={} 窓={}x{}",
+            "画面={} 種={} 年={} 自国={} 民={} 兵={} 街={} 速度={} 停止={} 英霊={} 降臨={} チュートリアル={} 決着={} 選択={} 全ユニット={} 全建物={} 言語={} 窓={}x{}",
             screen, self.seed, w.year_ad(), n.name, n.workers, n.soldiers, n.cities, self.speed, self.paused, w.heroic, w.descent.is_some(), self.tut.is_some(), w.game_over.is_some(), self.sel.len(), units, blds, crate::lang::lang().code(), self.gfx.width, self.gfx.height
         )
     }

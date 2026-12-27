@@ -326,7 +326,7 @@ ev(1429, "FRANCE", "Hero", T("ランスの戴冠", "The coronation at Reims", "�
    T("ジャンヌ・ダルクはオルレアンを解き、パテーで勝ち、王太子をランスへ導いて戴冠させた。道の街々は次々と城門を開いた。",
      "Joan of Arc relieves Orléans, wins at Patay and leads the Dauphin to his coronation at Reims; town after town on the road opens its gates.",
      "贞德解奥尔良之围，在帕提获胜，引导王太子前往兰斯加冕。沿途诸城纷纷打开城门。"),
-   'DefectIfHero(L_CHAMPAGNE, FRANCE, 13), Train(0.3)')
+   'DefectIfGeneral(L_CHAMPAGNE, FRANCE, JOAN), Train(0.3)')
 ev(1431, "ENGLAND", "Minister", T("ヘンリー6世のパリ戴冠", "Henry VI crowned in Paris", "亨利六世在巴黎加冕"),
    T("十歳のヘンリー6世がパリのノートルダムでフランス王として戴冠した。だがフランスの人々の心は離れていた。",
      "The ten-year-old Henry VI is crowned King of France in Notre-Dame de Paris — but French hearts are no longer with him.",
@@ -480,8 +480,8 @@ TRAITS_T = [
     ("常備軍と砲兵", "Standing army and artillery", "常备军与炮兵"), ("勅令隊とビュロー兄弟の砲兵。維持費-20%、弓兵（砲兵を含む）の攻撃+15%", "The Compagnies d'ordonnance and the Bureau brothers' guns. Upkeep −20%, archer (and artillery) attack +15%", "敕令骑士团与比罗兄弟的炮兵。维持费-20%，弓兵（含炮兵）攻击+15%"),
 ]
 
-# 英雄（名前・時代・説明）
-HERO_T = [
+# 将軍（名前・時代・説明）
+GENERAL_T = [
     ("エドワード3世", "Edward III", "爱德华三世"), ("イングランド王・1337〜1377年", "King of England, 1337–1377", "英格兰国王・1337〜1377年"),
     ("フランス王位を求めて百年戦争を始めた王。クレシーで大勝し、カレーを囲んだ", "The king who began the Hundred Years' War to claim the crown of France; victor of Crécy and besieger of Calais", "为争夺法兰西王位而发动百年战争的国王。在克雷西大胜，并围攻加来"),
     ("エドワード黒太子", "Edward the Black Prince", "黑太子爱德华"), ("イングランド・1346〜1376年", "England, 1346–1376", "英格兰・1346〜1376年"),
@@ -552,9 +552,9 @@ TUT_T = [
     ("ようこそ、フランス王よ", "Welcome, King of France", "欢迎你，法兰西国王"),
     ("▶ やってみよう：右下の「民」ボタン（Q）を押して、民を1人訓練してください。\n\n民・兵の数には上限があります。上限は街と村が増えると上がります。", "▶ Try it: press the Worker button (Q) at the bottom right to train one worker.\n\nThere is a limit on workers and soldiers. It rises as you hold more towns and villages.", "▶ 试试看：按右下角的“民”按钮（Q），训练一名民。\n\n民与兵的数量有上限。城镇与村庄越多，上限越高。"),
     ("兵営を選ぶと兵を訓練できます。作れる兵は国ごとに違います。フランスなら\n・槍兵：騎兵に強い\n・弩兵：遠くから鎧を射抜く\n・フランス騎士：弓兵に強い重い突撃兵\n・年代が進むと大砲・勅令隊・フラン・アルシェ\n\n▶ やってみよう：兵営を選び、どれか1つ訓練してください。", "Select the barracks to train soldiers. Each kingdom fields different troops. For France:\n• Spearmen: strong against cavalry\n• Crossbowmen: pierce armour from range\n• French knights: heavy shock troops, strong against archers\n• Later: bombards, the Compagnies d'ordonnance and the francs-archers\n\n▶ Try it: select the barracks and train any one unit.", "选中兵营即可训练士兵。各国可训练的兵种不同。以法兰西为例：\n・枪兵：克制骑兵\n・弩兵：远距离射穿铠甲\n・法兰西骑士：克制弓兵的重装突击兵\n・随着年代推进：射石炮、敕令骑士团、自由弓兵\n\n▶ 试试看：选中兵营，训练任意一个单位。"),
-    ("イングランドとは最初から戦っています。休戦や和睦、捕らえた英雄の身代金の請求はここで行います。\n\n▶ やってみよう：右上の「外交」ボタン（F2）を押して、外交画面を開いてください。", "You are at war with England from the start. Truces, peace and ransom demands for captured heroes are handled here.\n\n▶ Try it: press the Diplomacy button (F2) at the top right to open the Diplomacy screen.", "与英格兰的战争从一开始就已打响。休战、议和以及索要被俘英雄的赎金都在这里进行。\n\n▶ 试试看：按右上角的“外交”按钮（F2），打开外交界面。"),
-    ("英雄と身代金", "Heroes and ransom", "英雄与赎金"),
-    ("デュ・ゲクラン、ジャンヌ・ダルク、黒太子など、実在の英雄が史実の年に現れます。英雄のそばの兵は奮い立ちますが、英雄は史実の没年を越えて生きられません。\n\n戦場で討たれた英雄は捕らえられ、捕らえた国は身代金を請求できます。ジャンヌ・ダルクだけは身代金では救えません。", "Real heroes — Du Guesclin, Joan of Arc, the Black Prince and others — appear in their historical years. Troops near a hero fight harder, but no hero can live past the year of their historical death.\n\nA hero defeated in battle is captured, and the captor may demand a ransom. Only Joan of Arc cannot be ransomed.", "迪盖克兰、贞德、黑太子等真实英雄会在史实年份登场。英雄身边的士兵士气高昂，但英雄无法活过史实中的卒年。\n\n在战场上被击败的英雄会被俘，俘获方可索要赎金。唯有贞德无法用赎金赎回。"),
+    ("イングランドとは最初から戦っています。休戦や和睦の確認は外交画面で行います。\n\n▶ やってみよう：右上の「外交」ボタン（F2）を押して、外交画面を開いてください。", "You are at war with England from the start. Check truces and peace offers in Diplomacy.\n\n▶ Try it: press the Diplomacy button (F2) at the top right to open the Diplomacy screen.", "与英格兰的战争从一开始就已打响。请在外交界面查看休战和议和。\n\n▶ 试试看：按右上角的“外交”按钮（F2），打开外交界面。"),
+    ("将軍と身代金", "Generals and ransom", "将军与赎金"),
+    ("戦闘部隊を選んで「将軍と捕虜」（H）を開くと、登場済みの自国の将軍に部隊を委任できます。配下は将軍の方針で自動行動し、固有スキルの効果を受けます。\n\n捕虜の身代金もこの画面から請求します。ジャンヌ・ダルクだけは身代金で救えません。", "Select land troops and open Generals & Captives (H) to delegate them to an available general. Troops under a general follow their doctrine and gain the benefits of their skill.\n\nDemand ransoms on the same screen. Only Joan of Arc cannot be ransomed.", "选中陆战部队并打开「将军与俘虏」（H），可将部队委任给已登场的己方将军。将军的部下会按战术自主行动并获得专属技能效果。\n\n此界面也可索要俘虏的赎金。唯有贞德无法用赎金赎回。"),
     ("村を建てる", "Building villages", "建造村庄"),
     ("街は新しく築けません。主要な街は最初からあり、攻め落とすか、諸侯の寝返りで手に入れます。\n\n民で「村」ボタン（E）を押すと村を建てられます。村は糧を生み、資源の運び先になり、民と兵の上限を上げます。ただし敵に壊されると略奪されます。", "Towns cannot be founded: the great towns exist from the start, and you win them by siege or when their lords change sides.\n\nPress the Village button (E) with a worker to build a village. Villages produce food, serve as drop-off points and raise your worker and soldier limits — but an enemy who destroys one plunders it.", "城镇无法新建：主要城镇一开始就已存在，只能通过攻城或诸侯倒戈来取得。\n\n用民按“村”按钮（E）即可建造村庄。村庄产粮、可作为资源的运送点，并提高民与兵的上限——但被敌人摧毁时会遭到劫掠。"),
     ("船と略奪", "Ships and plunder", "船与劫掠"),
@@ -606,7 +606,7 @@ def main():
     for _, _, _, t, x, _ in E:
         add(*t)
         add(*x)
-    for ja, en, zh in UNITS + TRAITS_T + HERO_T + TRADE_T + TUT_T:
+    for ja, en, zh in UNITS + TRAITS_T + GENERAL_T + TRADE_T + TUT_T:
         add(ja, en, zh)
     # チュートリアルの変わらない段は今の辞書から
     tut = open(f'{root}/src/game/tutorial.rs').read()
@@ -621,7 +621,7 @@ def main():
 
     out = ['//! データの訳（日本語 → 英語・中国語）。tools/gendata.py が生成する',
            '//!',
-           '//! 国名・国の説明・街・諸侯・君主家・人物・史実の出来事・国の特徴・兵種・英雄・国ではない兵・遠方の道・チュートリアル。',
+           '//! 国名・国の説明・街・諸侯・君主家・人物・史実の出来事・国の特徴・兵種・将軍・国ではない兵・遠方の道・チュートリアル。',
            '//! キーはデータに書かれた日本語そのもの。`lang::tx` が引く。',
            '',
            'pub const DICT: &[(&str, &str, &str)] = &[']
@@ -679,7 +679,7 @@ mod tests {
             need(u.name);
             need(u.desc);
         }
-        for h in HEROES {
+        for h in GENERALS {
             need(h.name);
             need(h.era);
             need(h.desc);

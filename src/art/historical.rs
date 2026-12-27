@@ -2,6 +2,9 @@
 use super::*;
 const SIZE: usize = 192;
 const CELL: usize = SIZE * SIZE * 4;
+const PORTRAIT_SIZE: usize = 128;
+const PORTRAIT_CELL: usize = PORTRAIT_SIZE * PORTRAIT_SIZE * 4;
+const GENERAL_PORTRAITS: &[u8] = include_bytes!("../../assets/hundred-years/general-portraits.bgra");
 const ATLASES: [&[u8]; 3] = [
     include_bytes!("../../assets/hundred-years/units.bgra"),
     include_bytes!("../../assets/hundred-years/buildings.bgra"),
@@ -13,10 +16,15 @@ pub(super) struct PeriodArt {
     flipped: Vec<Option<ID2D1Bitmap>>,
     fog: Vec<Option<ID2D1Bitmap>>,
     angel: [Option<ID2D1Bitmap>; 2],
+    portraits: Vec<Option<ID2D1Bitmap>>,
 }
 impl PeriodArt {
     pub(super) fn load(&mut self, gfx: &Gfx) {
         self.normal.clear(); self.flipped.clear(); self.fog.clear();
+        self.portraits = GENERAL_PORTRAITS.chunks_exact(PORTRAIT_CELL).map(|raw| {
+            let pixels = load_raw_sprite_bgra(raw, PORTRAIT_SIZE, false, 1.0);
+            gfx.create_bitmap(PORTRAIT_SIZE as u32, PORTRAIT_SIZE as u32, &pixels)
+        }).collect();
         for raw in ATLASES.into_iter().flat_map(|a| a.chunks_exact(CELL)) {
             self.normal.push(gfx.create_bitmap(SIZE as u32, SIZE as u32, &load_raw_sprite_bgra(raw, SIZE, false, 1.0)));
             self.flipped.push(gfx.create_bitmap(SIZE as u32, SIZE as u32, &load_raw_sprite_bgra(raw, SIZE, true, 1.0)));
@@ -69,22 +77,26 @@ impl Art {
         };
         self.period.get(16 + slot, false, fog)
     }
-    pub fn period_hero(&self, hero: usize, flip: bool) -> Option<&ID2D1Bitmap> {
-        if hero >= crate::world::HEROES.len() { return None; }
-        self.period.get(28 + hero, flip, false)
+    pub fn general_sprite(&self, general: usize, flip: bool) -> Option<&ID2D1Bitmap> {
+        if general >= crate::world::GENERALS.len() { return None; }
+        self.period.get(28 + general, flip, false)
+    }
+    pub fn general_portrait(&self, general: usize) -> Option<&ID2D1Bitmap> {
+        self.period.portraits.get(general).and_then(Option::as_ref)
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn hundred_years_art_covers_every_hero_and_unit() {
+    fn hundred_years_art_covers_every_general_and_unit() {
         assert_eq!(ATLASES[0].len(), CELL * 16);
         assert_eq!(ATLASES[1].len(), CELL * 12);
-        assert_eq!(ATLASES[2].len(), CELL * crate::world::HEROES.len());
+        assert_eq!(ATLASES[2].len(), CELL * crate::world::GENERALS.len());
+        assert_eq!(GENERAL_PORTRAITS.len(), PORTRAIT_CELL * crate::world::GENERALS.len());
         for nation in 0..crate::geo::NATIONS.len() {
             for ut in 0..crate::world::UNIT_DEFS.len() {
-                assert!(unit_slot(nation, ut as u8) < 28 + crate::world::HEROES.len());
+                assert!(unit_slot(nation, ut as u8) < 28 + crate::world::GENERALS.len());
             }
         }
     }

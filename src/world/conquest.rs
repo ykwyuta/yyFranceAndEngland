@@ -86,6 +86,7 @@ impl World {
                     let b = &mut self.blds[i];
                     b.nation = new as u8;
                     b.queue.clear();
+                    b.commander = NONE;
                 }
             }
         }
@@ -130,6 +131,7 @@ impl World {
             b.nation = to as u8;
             b.queue.clear();
             b.queue_t = 0.0;
+            b.commander = NONE;
             b.rally = None;
             b.kind = BKind::Town;
             if b.done() {
