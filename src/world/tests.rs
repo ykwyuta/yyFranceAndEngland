@@ -35,14 +35,14 @@ fn history_table() {
             if let Fx::Cede(name, _) = fx {
                 town_id(name);
             }
-            if let Fx::DefectIfHero(_, _, h) = fx {
-                assert_eq!(HEROES[*h].name, "ジャンヌ・ダルク");
+            if let Fx::DefectIfGeneral(_, _, h) = fx {
+                assert_eq!(GENERALS[*h].name, "ジャンヌ・ダルク");
             }
         }
     }
-    assert_eq!(HEROES[JOAN].name, "ジャンヌ・ダルク");
-    assert_eq!(HEROES[JOAN].ransom, 0.0);
-    for h in HEROES {
+    assert_eq!(GENERALS[JOAN].name, "ジャンヌ・ダルク");
+    assert_eq!(GENERALS[JOAN].ransom, 0.0);
+    for h in GENERALS {
         assert!(h.from_ad < h.death_ad, "{}", h.name);
         town_id(h.town);
     }
@@ -177,21 +177,21 @@ fn history_runs() {
     assert_eq!(w.nations[ENGLAND].house, "ランカスター家");
 }
 
-/// 英雄は史実の年に現れ、没年を越えて生きない。討たれると捕虜になり、身代金で戻る。ジャンヌは身代金で救えない
+/// 将軍は史実の年に現れ、没年を越えて生きない。討たれると捕虜になり、身代金で戻る。ジャンヌは身代金で救えない
 #[test]
-fn heroes_and_ransom() {
+fn generals_and_ransom() {
     let mut w = World::new(4242);
     w.player = ENGLAND;
     w.hist_skip_to(1357.2 - START_AD);
-    w.hero_year = 0;
-    w.yearly_heroes();
-    let dg = HEROES.iter().position(|h| h.name == "ベルトラン・デュ・ゲクラン").unwrap();
-    assert!(w.hero_on_field(dg), "デュ・ゲクランが現れない");
+    w.general_year = 0;
+    w.yearly_generals();
+    let dg = GENERALS.iter().position(|h| h.name == "ベルトラン・デュ・ゲクラン").unwrap();
+    assert!(w.general_on_field(dg), "デュ・ゲクランが現れない");
     // 討たれて捕虜に
-    let i = (0..w.units.len()).find(|&i| w.units[i].alive && w.units[i].hero as usize == dg).unwrap();
+    let i = (0..w.units.len()).find(|&i| w.units[i].alive && w.units[i].general as usize == dg).unwrap();
     w.damage_unit(i, 99999.0, None, ENGLAND);
-    assert!(!w.hero_on_field(dg));
-    assert!(w.captives.iter().any(|c| c.hero == dg && c.captor == ENGLAND));
+    assert!(!w.general_on_field(dg));
+    assert!(w.captives.iter().any(|c| c.general == dg && c.captor == ENGLAND));
     // フランスに金貨があれば身代金を払う
     w.nations[FRANCE].coin = 0.0;
     assert!(w.demand_ransom(dg).is_err());
@@ -199,21 +199,141 @@ fn heroes_and_ransom() {
     let e0 = w.nations[ENGLAND].coin;
     let paid = w.demand_ransom(dg).expect("身代金を取れない");
     assert!(w.nations[ENGLAND].coin >= e0 + paid - 0.1);
-    assert!(w.hero_on_field(dg), "身代金を払っても戻らない");
+    assert!(w.general_on_field(dg), "身代金を払っても戻らない");
     // 没年を越えて生きない
     w.hist_skip_to(1380.2 - START_AD);
-    w.hero_year = 0;
-    w.yearly_heroes();
-    assert!(!w.hero_on_field(dg), "デュ・ゲクランが没年を越えて生きている");
+    w.general_year = 0;
+    w.yearly_generals();
+    assert!(!w.general_on_field(dg), "デュ・ゲクランが没年を越えて生きている");
     // ジャンヌ
     w.hist_skip_to(1429.2 - START_AD);
-    w.hero_year = 0;
-    w.yearly_heroes();
-    assert!(w.hero_on_field(JOAN), "ジャンヌが現れない");
-    let j = (0..w.units.len()).find(|&i| w.units[i].alive && w.units[i].hero as usize == JOAN).unwrap();
+    w.general_year = 0;
+    w.yearly_generals();
+    assert!(w.general_on_field(JOAN), "ジャンヌが現れない");
+    let j = (0..w.units.len()).find(|&i| w.units[i].alive && w.units[i].general as usize == JOAN).unwrap();
     w.damage_unit(j, 99999.0, None, ENGLAND);
-    assert!(!w.hero_on_field(JOAN));
-    assert!(!w.captives.iter().any(|c| c.hero == JOAN), "ジャンヌが身代金の対象になっている");
+    assert!(!w.general_on_field(JOAN));
+    assert!(!w.captives.iter().any(|c| c.general == JOAN), "ジャンヌが身代金の対象になっている");
+}
+
+#[test]
+fn delegation_is_exclusive_and_capture_releases_the_troops() {
+    let mut w = World::new(4242);
+    w.player = FRANCE;
+    w.years = 1357.2 - START_AD;
+    w.yearly_generals();
+    let du_guesclin = GENERALS.iter().position(|d| d.name == "ベルトラン・デュ・ゲクラン").unwrap();
+    let leader = w.general_unit(du_guesclin).unwrap();
+    let pos = w.unit(leader).unwrap().pos;
+    let worker = w.spawn_unit(FRANCE, UT_WORKER, pos, 1.0);
+    let enemy = w.spawn_unit(ENGLAND, UT_LONGBOW, pos, 1.0);
+    let troops: Vec<_> = (0..COMMAND_LIMIT + 1).map(|_| w.spawn_unit(FRANCE, UT_CROSSBOW, pos, 1.0)).collect();
+    let mut selection = vec![worker, enemy, leader];
+    selection.extend(troops.iter().copied());
+    assert_eq!(w.delegate(ENGLAND, du_guesclin, &selection), 0);
+    assert_eq!(w.delegate(FRANCE, du_guesclin, &selection), COMMAND_LIMIT);
+    assert_eq!(w.command_size(du_guesclin), COMMAND_LIMIT);
+    assert!(w.command_bonus(w.unit(troops[0]).unwrap()).siege > 1.0);
+    assert_eq!(w.command_bonus(w.unit(troops[COMMAND_LIMIT]).unwrap()).siege, 1.0);
+    w.rebuild_grid();
+    w.update_commands();
+    assert_eq!(w.unit(troops[0]).unwrap().order, Order::Attack(Target::Unit(enemy)));
+    w.order_move(&troops[..1], pos, false);
+    assert_eq!(w.unit(troops[0]).unwrap().commander, NONE);
+    assert_eq!(w.delegate(FRANCE, du_guesclin, &troops[COMMAND_LIMIT..]), 1);
+    w.damage_unit(leader.idx as usize, 99999.0, None, ENGLAND);
+    assert!(troops.iter().all(|&h| w.unit(h).unwrap().commander == NONE));
+    assert!(w.captives.iter().any(|c| c.general == du_guesclin));
+}
+
+#[test]
+fn ai_delegates_and_uses_a_skill_only_once() {
+    let mut w = World::new(4242);
+    w.player = FRANCE;
+    w.years = 1.2;
+    w.yearly_generals();
+    let edward = GENERALS.iter().position(|d| d.name == "エドワード3世").unwrap();
+    let pos = w.unit(w.general_unit(edward).unwrap()).unwrap().pos;
+    for _ in 0..12 {
+        w.spawn_unit(ENGLAND, UT_LONGBOW, pos, 1.0);
+    }
+    assert!(!w.activate_skill(ENGLAND, edward));
+    w.recruit_ai_commands(ENGLAND);
+    assert!(w.command_size(edward) > 0);
+    w.spawn_unit(FRANCE, UT_CROSSBOW, pos, 1.0);
+    w.rebuild_grid();
+    w.update_commands();
+    assert!(w.skill_used(edward));
+    let soldier = w.units.iter().position(|u| u.alive && u.commander as usize == edward).map(|i| w.uh(i)).unwrap();
+    assert!(w.command_bonus(w.unit(soldier).unwrap()).volley > 1.0);
+    let orders = [soldier];
+    assert_eq!(w.recall_command(ENGLAND, &orders), 1);
+    assert_eq!(w.command_bonus(w.unit(soldier).unwrap()).volley, 1.0);
+    assert_eq!(w.delegate(ENGLAND, edward, &orders), 1);
+    w.time += 31.0;
+    assert_eq!(w.command_bonus(w.unit(soldier).unwrap()).volley, 1.0);
+    assert!(!w.activate_skill(ENGLAND, edward));
+}
+
+#[test]
+fn assigned_barracks_train_reinforcements_and_wait_for_capacity() {
+    use crate::save::{Reader, Writer};
+
+    let seed = 4242;
+    let mut w = World::new(seed);
+    w.player = FRANCE;
+    let philip = GENERALS.iter().position(|d| d.name == "フィリップ6世").unwrap();
+    let leader = w.general_unit(philip).unwrap();
+    let pos = w.unit(leader).unwrap().pos;
+    let (x, y) = w.nations[FRANCE].home.tile();
+    let (bx, by) = (-8..=8).flat_map(|dx| (-8..=8).map(move |dy| (x + dx, y + dy)))
+        .find(|&(tx, ty)| w.can_place(FRANCE, BKind::Barracks, tx, ty).is_ok()).unwrap();
+    let barracks = w.spawn_building(FRANCE, BKind::Barracks, bx, by, true);
+    let capital = w.nations[FRANCE].capital.unwrap();
+    assert!(!w.assign_production(FRANCE, capital, Some(philip)));
+    assert!(!w.assign_production(ENGLAND, barracks, Some(philip)));
+
+    let troops: Vec<_> = (0..COMMAND_LIMIT - 1).map(|_| w.spawn_unit(FRANCE, UT_CROSSBOW, pos, 1.0)).collect();
+    assert_eq!(w.delegate(FRANCE, philip, &troops), COMMAND_LIMIT - 1);
+    let rally = w.nations[FRANCE].home;
+    w.bld_mut(barracks).unwrap().rally = Some(rally);
+    w.enqueue(barracks, UT_CROSSBOW).unwrap();
+    assert!(w.assign_production(FRANCE, barracks, Some(philip)));
+    w.enqueue(barracks, UT_CROSSBOW).unwrap();
+    let train_time = udef(UT_CROSSBOW).time;
+    w.update_buildings(train_time);
+    let recruit = w.units.last().unwrap();
+    assert_eq!(recruit.commander as usize, philip);
+    assert_eq!(recruit.order, Order::Idle);
+    assert_eq!(w.command_size(philip), COMMAND_LIMIT);
+
+    w.update_buildings(train_time);
+    assert!(w.reinforcement_waiting(w.bld(barracks).unwrap()));
+    assert_eq!(w.bld(barracks).unwrap().queue.len(), 1);
+    let mut save = Writer::new();
+    w.save_to(&mut save);
+    let mut w = World::load_from(seed, &mut Reader::new(&save.buf)).unwrap();
+    assert_eq!(w.bld(barracks).unwrap().commander as usize, philip);
+    assert!(w.reinforcement_waiting(w.bld(barracks).unwrap()));
+    assert_eq!(w.recall_command(FRANCE, &troops[..1]), 1);
+    w.update_buildings(DT);
+    assert!(w.bld(barracks).unwrap().queue.is_empty());
+    assert_eq!(w.command_size(philip), COMMAND_LIMIT);
+
+    w.enqueue(barracks, UT_CROSSBOW).unwrap();
+    assert!(w.assign_production(FRANCE, barracks, None));
+    assert_eq!(w.command_size(philip), COMMAND_LIMIT);
+    w.update_buildings(train_time);
+    assert_eq!(w.units.last().unwrap().commander, NONE);
+    assert_eq!(w.units.last().unwrap().order, Order::AttackMove(rally));
+
+    assert!(w.assign_production(FRANCE, barracks, Some(philip)));
+    w.enqueue(barracks, UT_CROSSBOW).unwrap();
+    w.update_buildings(train_time);
+    w.damage_unit(leader.idx as usize, 99999.0, None, ENGLAND);
+    assert_eq!(w.bld(barracks).unwrap().commander, NONE);
+    w.update_buildings(DT);
+    assert!(w.bld(barracks).unwrap().queue.is_empty());
 }
 
 /// 勝敗：大陸からイングランドを追い出せばフランスの勝ち、フランスの街をすべて取ればイングランドの勝ち
@@ -363,7 +483,7 @@ fn long_sim() {
         }
     }
     println!("elapsed {:.1}s for {} steps", t0.elapsed().as_secs_f32(), steps);
-    println!("peak regular soldiers={peak_soldiers:?}, advancing/fighting (incl. mercenaries/heroes)={peak_active:?} (England, France)");
+    println!("peak regular soldiers={peak_soldiers:?}, advancing/fighting (incl. mercenaries/generals)={peak_active:?} (England, France)");
     println!("English continental peak={peak_english_continental}, advancing/fighting={peak_english_continental_active} (excludes ships and ferry waiting)");
 }
 

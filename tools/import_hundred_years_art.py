@@ -19,7 +19,25 @@ def save_tile(tile, directory, name):
     (directory / (name + '.bgra')).write_bytes(bgra(tile))
 
 
+def pack_general_portraits():
+    with Image.open(DEST / 'general-portraits.png') as source:
+        data = bytearray()
+        for row in range(5):
+            for col in range(5):
+                # Crop the narrow gutter around each generated portrait.
+                bounds = (
+                    round(col * source.width / 5) + 8,
+                    round(row * source.height / 5) + 4,
+                    round((col + 1) * source.width / 5) - 8,
+                    round((row + 1) * source.height / 5) - 4,
+                )
+                tile = source.crop(bounds).convert('RGBA')
+                data.extend(bgra(ImageOps.fit(tile, (128, 128), Image.Resampling.LANCZOS)))
+    (DEST / 'general-portraits.bgra').write_bytes(data)
+
+
 def main():
+    pack_general_portraits()
     sheets = {}
     for name, columns, rows in [('units', 4, 4), ('buildings', 4, 3), ('heroes', 5, 5)]:
         source = Image.open(DEST / (name + '.png')).convert('RGBA')
@@ -61,4 +79,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if sys.argv[1:] == ['--portraits-only']:
+        pack_general_portraits()
+    else:
+        main()

@@ -421,7 +421,11 @@ fn think(w: &mut World, n: usize, a: &mut AiState) {
 
     // ---- 軍の指揮
     let _ = (&ships, sea_target);
-    let soldiers: Vec<_> = soldiers.into_iter().filter(|s| !matches!(s.1, Order::Board(_) | Order::Ferry(..))).collect();
+    w.recruit_ai_commands(n);
+    let soldiers: Vec<_> = soldiers.into_iter().filter(|s| {
+        !matches!(s.1, Order::Board(_) | Order::Ferry(..))
+            && w.unit(s.0).is_some_and(|u| u.commander == NONE)
+    }).collect();
     command_army(w, n, a, &soldiers);
 }
 

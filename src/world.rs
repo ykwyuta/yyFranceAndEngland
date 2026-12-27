@@ -10,7 +10,7 @@ mod history;
 mod trade;
 mod traits;
 mod descent;
-mod heroes;
+mod generals;
 mod save;
 mod exploration;
 mod units;
@@ -22,7 +22,7 @@ pub use history::Fx;
 pub use trade::*;
 pub use traits::*;
 pub use descent::*;
-pub use heroes::*;
+pub use generals::*;
 pub use units::*;
 pub use save::SAVE_VERSION;
 pub use crate::lang::{sep, tx};
@@ -326,10 +326,12 @@ pub struct Unit {
     pub tribe: u8,
     /// 傭兵の契約満了年（0=傭兵ではない）
     pub merc_until: f32,
-    /// 天の兵（英霊にしか傷つけられない）
+    /// 天の兵
     pub divine: bool,
-    /// 英霊（HEROES の番号、NONE=英霊ではない）
-    pub hero: u8,
+    /// 将軍本人の番号（NONE は一般ユニット）
+    pub general: u8,
+    /// 指揮を委任した将軍の番号（NONE は直轄）
+    pub commander: u8,
     /// 建設の予約（今の建設を終えたら順に取りかかる）
     pub build_queue: VecDeque<Handle>,
     /// 船に乗っている兵（船のみ）
@@ -370,6 +372,8 @@ pub struct Building {
     pub progress: f32,
     pub queue: VecDeque<u8>,
     pub queue_t: f32,
+    /// 訓練した戦闘部隊の配属先（NONE は直轄）
+    pub commander: u8,
     pub rally: Option<V2>,
     pub cooldown: f32,
     /// 最初からある街の番号（TOWNS。NONE=街ではない）
@@ -455,7 +459,7 @@ pub struct PeaceAsk {
     pub from: usize,
     pub years: f32,
     pub why: String,
-    /// 身代金の請求（英雄の番号, 額）。None なら和睦の申し入れ
+    /// 身代金の請求（将軍の番号, 額）。None なら和睦の申し入れ
     pub ransom: Option<(usize, f32)>,
 }
 
@@ -615,10 +619,12 @@ pub struct World {
     pub player_orders: u32,
     /// ジャンヌ・ダルクの亡霊の降臨（1453年までに決着がつかなかった）
     pub descent: Option<Descent>,
-    /// 捕らえられた英雄（身代金を待つ）
+    /// 捕らえられた将軍（身代金を待つ）
     pub captives: Vec<Captive>,
-    /// 史実の英雄の登場を確かめた年
-    hero_year: i32,
+    /// 史実の将軍の登場を確かめた年
+    general_year: i32,
+    skill_until: [Option<f32>; GENERALS.len()],
+    pub skill_notice: Option<(usize, f32)>,
     /// 撮影用：プレイヤーの国も AI が動かす
     pub ai_player: bool,
     /// 英霊モード（ゲーム開始時に選ぶ。既定は無効）
@@ -716,7 +722,9 @@ impl World {
             player_orders: 0,
             descent: None,
             captives: Vec::new(),
-            hero_year: 0,
+            general_year: 0,
+            skill_until: [None; GENERALS.len()],
+            skill_notice: None,
             ai_player: false,
             heroic: false,
             time: 0.0,
@@ -844,8 +852,8 @@ impl World {
         w.recompute_territory();
         w.update_stats();
         w.refresh_traits();
-        // 1337年に戦場にいる英雄（フィリップ6世）
-        w.yearly_heroes();
+        // 1337年に戦場にいる将軍（フィリップ6世）
+        w.yearly_generals();
         w.msgs.clear();
         w.banner = None;
         w.banner_queue.clear();
@@ -940,7 +948,8 @@ impl World {
             tribe: NONE,
             merc_until: 0.0,
             divine: false,
-            hero: NONE,
+            general: NONE,
+            commander: NONE,
             build_queue: VecDeque::new(),
             cargo: Vec::new(),
             aboard: None,
@@ -957,10 +966,15 @@ impl World {
 
     pub fn kill_unit(&mut self, i: usize) {
         if self.units[i].alive {
+            let general = self.units[i].general;
             self.units[i].alive = false;
             self.units[i].selected = false;
+            self.units[i].commander = NONE;
             self.units[i].path.clear();
             self.free_units.push(i as u32);
+            if general != NONE {
+                self.release_command(general);
+            }
             // 沈んだ船の兵も失われる
             let cargo = std::mem::take(&mut self.units[i].cargo);
             for h in cargo {
@@ -1223,6 +1237,7 @@ impl World {
             progress: if complete { 1.0 } else { 0.0 },
             queue: VecDeque::new(),
             queue_t: 0.0,
+            commander: NONE,
             rally: None,
             cooldown: 0.0,
             town: NONE,
@@ -1265,6 +1280,7 @@ impl World {
             }
         }
         self.blds[i].alive = false;
+        self.blds[i].commander = NONE;
         self.free_blds.push(i as u32);
         if city {
             self.territory_dirty = true;
@@ -1537,7 +1553,7 @@ impl World {
                 && nations[q.from].alive
                 && match q.ransom {
                     None => war[p][q.from],
-                    Some((h, _)) => captives.iter().any(|c| c.hero == h && c.captor == q.from),
+                    Some((h, _)) => captives.iter().any(|c| c.general == h && c.captor == q.from),
                 }
         });
     }
@@ -1628,7 +1644,7 @@ impl World {
                 continue;
             }
             let n = &mut self.nations[u.nation as usize];
-            if u.merc_until > 0.0 || u.divine || u.hero != NONE {
+            if u.merc_until > 0.0 || u.divine || u.general != NONE {
                 // 傭兵は銭で雇われており、天の兵は天のもの。兵数の上限・維持費の外
                 n.mil_power += u.power * (u.hp / u.max_hp()).max(0.2);
             } else if u.kind.military() {
@@ -1679,6 +1695,7 @@ impl World {
 
     pub fn order_move(&mut self, hs: &[Handle], goal: V2, attack: bool) {
         self.note_player_order(hs);
+        self.recall_command(self.player, hs);
         let n = hs.len();
         let cols = (n as f32).sqrt().ceil() as i32;
         let mut sea_faster: Option<bool> = None;
@@ -1722,6 +1739,7 @@ impl World {
 
     pub fn order_attack(&mut self, hs: &[Handle], t: Target) {
         self.note_player_order(hs);
+        self.recall_command(self.player, hs);
         let tp = self.target_info(t).map(|x| x.0);
         let mut sea_faster: Option<bool> = None;
         for &h in hs {
@@ -1929,8 +1947,8 @@ impl World {
         if u.merc_until > 0.0 {
             return Err(t!("傭兵は鍛錬できない", "Mercenaries cannot be trained", "佣兵无法训练"));
         }
-        if u.hero != NONE {
-            return Err(t!("英霊は鍛錬できない", "Heroic spirits cannot be trained", "英灵无法训练"));
+        if u.general != NONE {
+            return Err(t!("将軍は鍛錬できない", "Generals cannot train", "将军无法训练"));
         }
         if u.aboard.is_some() {
             return Err(t!("船の上では鍛錬できない", "Cannot train aboard a ship", "船上无法训练"));
@@ -1960,8 +1978,8 @@ impl World {
         if u.merc_until > 0.0 {
             return Err(t!("傭兵は民にできない", "Mercenaries cannot become workers", "佣兵无法转为民"));
         }
-        if u.hero != NONE {
-            return Err(t!("英霊は民にできない", "Heroic spirits cannot become workers", "英灵无法转为民"));
+        if u.general != NONE {
+            return Err(t!("将軍は民にできない", "Generals cannot become workers", "将军无法转为民"));
         }
         if u.kind.naval() || u.aboard.is_some() {
             return Err(t!("船や船上の兵は民にできない", "Ships and troops aboard cannot become workers", "船与船上士兵无法转为民"));
@@ -1980,6 +1998,7 @@ impl World {
         u.power = (u.power * 2.0 / 3.0).max(0.34);
         u.ut = if to_mil { native_ut(ni, UnitKind::Infantry) } else { UT_WORKER };
         u.kind = udef(u.ut).class;
+        u.commander = NONE;
         u.hp = ratio * u.max_hp();
         u.order = Order::Idle;
         u.carry = 0.0;
@@ -2010,6 +2029,10 @@ impl World {
 
     /// 敵対ユニット探索
     pub fn nearest_enemy_unit(&self, nation: usize, p: V2, r: f32) -> Option<usize> {
+        self.find_enemy_unit(nation, p, r, |u, d| Some(if u.kind.military() { d } else { d + 2.0 }))
+    }
+
+    fn find_enemy_unit(&self, nation: usize, p: V2, r: f32, score: impl Fn(&Unit, f32) -> Option<f32>) -> Option<usize> {
         let mut best: Option<(f32, usize)> = None;
         let g0x = ((p.x - r) as i32 / GCELL).clamp(0, GW - 1);
         let g1x = ((p.x + r) as i32 / GCELL).clamp(0, GW - 1);
@@ -2023,10 +2046,10 @@ impl World {
                         continue;
                     }
                     let d = u.pos.dist(p);
-                    // 兵を優先
-                    let d2 = if u.kind.military() { d } else { d + 2.0 };
-                    if d <= r && best.map_or(true, |b| d2 < b.0) {
-                        best = Some((d2, i as usize));
+                    if d <= r {
+                        if let Some(rank) = score(u, d).filter(|&rank| best.is_none_or(|b| rank < b.0)) {
+                            best = Some((rank, i as usize));
+                        }
                     }
                 }
             }
@@ -2158,6 +2181,7 @@ impl World {
 
     // ------------------------------------------------------------ 戦闘
     fn damage_unit(&mut self, ti: usize, dmg: f32, attacker: Option<Handle>, an: usize) {
+        let dmg = dmg * self.command_bonus(&self.units[ti]).defense;
         let killed;
         {
             let u = &mut self.units[ti];
@@ -2176,10 +2200,10 @@ impl World {
             }
         }
         if killed {
-            let hero = self.units[ti].hero;
-            if (hero as usize) < HEROES.len() {
-                // 英雄は討たれると捕らえられる（身代金を請求できる）
-                self.hero_fallen(ti, an);
+            let general = self.units[ti].general;
+            if (general as usize) < GENERALS.len() {
+                // 将軍は討たれると捕らえられる（身代金を請求できる）
+                self.general_fallen(ti, an);
                 return;
             }
             self.kill_unit(ti);
@@ -2229,6 +2253,7 @@ impl World {
             b.hp = b.kind.max_hp() * 0.3;
             b.queue.clear();
             b.queue_t = 0.0;
+            b.commander = NONE;
             b.rally = None;
             b.kind = BKind::Town;
         }
@@ -2383,6 +2408,9 @@ impl World {
         self.update_buildings(dt);
         self.rebuild_city_list();
         self.rebuild_grid();
+        if self.time as u32 != prev_time as u32 {
+            self.update_commands();
+        }
         for i in 0..self.units.len() {
             if self.units[i].on_map() {
                 self.update_unit(i, dt);
@@ -2454,8 +2482,8 @@ impl World {
             n.aggression = (n.aggression - dt * 2.0 / spy).max(0.0);
         }
         for u in self.units.iter_mut() {
-            if u.alive && u.hero != NONE {
-                // 英霊は傷が癒える
+            if u.alive && u.general != NONE {
+                // 将軍は傷が癒える
                 u.hp = (u.hp + u.max_hp() * 0.015 * dt).min(u.max_hp());
             } else if u.alive && u.kind.military() && !u.divine && starving[u.nation as usize] {
                 u.hp -= u.max_hp() * 0.01 * dt;
@@ -2489,20 +2517,24 @@ impl World {
             }
             // 訓練
             if let Some(&ut) = self.blds[bi].queue.front() {
-                let k = udef(ut).class;
-                self.blds[bi].queue_t += dt;
-                if self.blds[bi].queue_t >= udef(ut).time {
+                let def = udef(ut);
+                let k = def.class;
+                let b = &mut self.blds[bi];
+                b.queue_t = (b.queue_t + dt).min(def.time);
+                if b.queue_t >= def.time && !self.reinforcement_waiting(&self.blds[bi]) {
                     let h = self.bh(bi);
                     if let Some(sp) = self.spawn_point(h) {
                         let b = &mut self.blds[bi];
                         b.queue.pop_front();
                         b.queue_t = 0.0;
-                        let (ni, rally) = (b.nation as usize, b.rally);
+                        let (ni, rally, commander) = (b.nation as usize, b.rally, b.commander);
                         let uh = self.spawn_unit(ni, ut, sp, 1.0);
-                        if let Some(r) = rally {
-                            self.order_move(&[uh], r, true);
-                        } else if k == UnitKind::Worker {
-                            self.auto_gather(uh);
+                        if commander == NONE || self.delegate(ni, commander as usize, &[uh]) == 0 {
+                            if let Some(r) = rally {
+                                self.order_move(&[uh], r, true);
+                            } else if k == UnitKind::Worker {
+                                self.auto_gather(uh);
+                            }
                         }
                         if k.military() {
                             self.nations[ni].soldiers += 1;
@@ -2724,7 +2756,7 @@ impl World {
     fn step_towards(&mut self, i: usize, to: V2, dt: f32) {
         let u = &self.units[i];
         let naval = u.kind.naval();
-        let sp = u.def().speed;
+        let sp = u.def().speed * self.command_bonus(u).speed;
         let (tx, ty) = u.pos.tile();
         let tc = if !Map::inb(tx, ty) {
             1.0
@@ -2838,7 +2870,7 @@ impl World {
         match order {
             Order::Forestry { region, target, cursor } => self.update_forestry(i, region, target, cursor, dt),
             Order::Idle => {
-                if kind.military() && self.units[i].scan_t <= 0.0 {
+                if kind.military() && self.units[i].commander == NONE && self.units[i].scan_t <= 0.0 {
                     self.units[i].scan_t = 0.5;
                     if let Some(t) = self.nearest_enemy_unit(ni, self.units[i].pos, kind.sight()) {
                         let th = self.uh(t);
@@ -2895,7 +2927,9 @@ impl World {
                 let (tp, rad, _) = info.unwrap();
                 let pos = self.units[i].pos;
                 let def = self.units[i].def();
-                let range = def.range + rad;
+                let command = self.command_bonus(&self.units[i]);
+                let weapon_range = if def.range > 1.5 { def.range * command.range } else { def.range };
+                let range = weapon_range + rad;
                 let d = pos.dist(tp);
                 // 進軍中なら深追いしない
                 if let (Some(_), Target::Unit(_)) = (self.units[i].resume, t) {
@@ -2907,7 +2941,7 @@ impl World {
                 }
                 // 攻撃中も近くに敵兵がいれば建物より優先
                 if let Target::Bld(_) = t {
-                    if self.units[i].scan_t <= 0.0 {
+                    if self.units[i].commander == NONE && self.units[i].scan_t <= 0.0 {
                         self.units[i].scan_t = 0.6;
                         if let Some(e) = self.nearest_enemy_unit(ni, pos, kind.sight() * 0.8) {
                             if self.units[e].kind.military() {
@@ -2921,17 +2955,15 @@ impl World {
                     }
                 }
                 let in_range = match t {
-                    Target::Bld(bh) => d <= range || self.bld(bh).map_or(false, |b| b.dist_to_footprint(pos) <= def.range + 0.35),
+                    Target::Bld(bh) => d <= range || self.bld(bh).map_or(false, |b| b.dist_to_footprint(pos) <= weapon_range + 0.35),
                     Target::Unit(_) => d <= range,
                 };
                 if in_range {
                     self.units[i].dir = (tp - pos).norm();
                     if self.units[i].cooldown <= 0.0 {
-                        self.units[i].cooldown = def.cd;
-                        // 英雄のそばで戦う兵は奮い立つ
-                        let aura = if ni < NATIONS.len() { self.hero_aura(ni, pos) } else { 1.0 };
-                        let mods = if ni < NATIONS.len() { self.nations[ni].mil_mul * self.nations[ni].tm.atk[kind as usize] * aura } else { 1.0 };
-                        let atk = def.atk * self.units[i].power * mods * self.rng.range(0.85, 1.15);
+                        self.units[i].cooldown = def.cd / command.volley;
+                        let mods = if ni < NATIONS.len() { self.nations[ni].mil_mul * self.nations[ni].tm.atk[kind as usize] } else { 1.0 };
+                        let atk = def.atk * self.units[i].power * mods * command.attack * self.rng.range(0.85, 1.15);
                         let me = self.uh(i);
                         if def.range > 1.5 {
                             self.shots.push(Shot { a: pos, b: tp, t: 0.3 });
@@ -2946,7 +2978,7 @@ impl World {
                                 self.damage_unit(ti, dmg, Some(me), ni);
                             }
                             Target::Bld(h) => {
-                                let dmg = atk * def.vs_bld * 0.8;
+                                let dmg = atk * def.vs_bld * 0.8 * command.siege;
                                 self.damage_bld(h.idx as usize, dmg, ni);
                             }
                         }
@@ -2958,7 +2990,7 @@ impl World {
                     };
                     if self.nav(i, nav_goal, nav_r, dt) {
                         let unreachable = match t {
-                            Target::Bld(bh) => d > range + 0.5 && self.bld(bh).map_or(true, |b| b.dist_to_footprint(self.units[i].pos) > def.range + 0.65),
+                            Target::Bld(bh) => d > range + 0.5 && self.bld(bh).map_or(true, |b| b.dist_to_footprint(self.units[i].pos) > weapon_range + 0.65),
                             Target::Unit(_) => d > range + 0.5,
                         };
                         if unreachable {
@@ -3228,7 +3260,7 @@ impl World {
             let t = tf!("反{}同盟が解散した", "The Anti-{} League has disbanded", "反{}同盟已解散", tx(self.nations[c.target].name));
             self.push_msg(t, [0.9, 0.9, 0.6]);
         }
-        self.yearly_heroes();
+        self.yearly_generals();
         self.run_history();
         self.yearly_trade();
         self.refresh_traits();

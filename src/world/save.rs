@@ -10,6 +10,8 @@ use crate::save::{RResult, Reader, Writer};
 
 /// 記録形式の版（中身の並びを変えたら上げる）
 pub const SAVE_VERSION: u32 = 1;
+const COMMANDS_TAG: u32 = 0x47454E31;
+const PRODUCTION_COMMANDS_TAG: u32 = 0x50524F31;
 
 fn bad(what: &str) -> String {
     tf!("記録が壊れている（{}）", "The save is damaged ({})", "存档已损坏（{}）", what)
@@ -328,7 +330,7 @@ impl World {
             w.u8(u.tribe);
             w.f32(u.merc_until);
             w.bool(u.divine);
-            w.u8(u.hero);
+            w.u8(u.general);
             w.usize(u.build_queue.len());
             for &h in u.build_queue.iter() {
                 w_h(w, h);
@@ -459,11 +461,11 @@ impl World {
             w.usize(d.total);
             w.usize(d.taken);
         }
-        // ---- 捕虜の英雄
-        w.i32(self.hero_year);
+        // ---- 捕虜の将軍
+        w.i32(self.general_year);
         w.usize(self.captives.len());
         for c in self.captives.iter() {
-            w.usize(c.hero);
+            w.usize(c.general);
             w.usize(c.captor);
             w.f32(c.since);
             w.f32(c.next_ask);
@@ -549,15 +551,18 @@ impl World {
         w.usize(tr.target_w);
         w.f32(tr.spawn_t);
         w.f32(tr.band_t);
-        // 旧版の記録にも対応するため、植林データは末尾にだけ追加する。
-        if !self.saplings.is_empty() || !self.forestry_regions.is_empty() {
+        // オプションの末尾データ。後続の区画を書く場合は空の区画も記録する。
+        let production_count = self.blds.iter().filter(|b| b.alive && b.commander != NONE).count();
+        let has_commands = production_count > 0 || self.skill_until.iter().any(Option::is_some)
+            || self.units.iter().any(|u| u.alive && u.commander != NONE);
+        if !self.saplings.is_empty() || !self.forestry_regions.is_empty() || has_commands {
             w.usize(self.saplings.len());
             for (&i, &ready_at) in &self.saplings {
                 w.usize(i);
                 w.f32(ready_at);
             }
         }
-        if !self.forestry_regions.is_empty() {
+        if !self.forestry_regions.is_empty() || has_commands {
             w.usize(self.forestry_regions.len());
             for r in &self.forestry_regions {
                 w.usize(r.nation);
@@ -569,6 +574,29 @@ impl World {
             w.usize(self.managed_saplings.len());
             for &tile in &self.managed_saplings {
                 w.usize(tile);
+            }
+        }
+        if has_commands {
+            w.u32(COMMANDS_TAG);
+            w.usize(self.units.iter().filter(|u| u.alive && u.commander != NONE).count());
+            for (i, u) in self.units.iter().enumerate().filter(|(_, u)| u.alive && u.commander != NONE) {
+                w.usize(i);
+                w.u8(u.commander);
+            }
+            w.usize(self.skill_until.iter().flatten().count());
+            for (id, deadline) in self.skill_until.iter().enumerate() {
+                if let Some(deadline) = deadline {
+                    w.usize(id);
+                    w.f32(*deadline);
+                }
+            }
+            if production_count > 0 {
+                w.u32(PRODUCTION_COMMANDS_TAG);
+                w.usize(production_count);
+                for (i, b) in self.blds.iter().enumerate().filter(|(_, b)| b.alive && b.commander != NONE) {
+                    w.usize(i);
+                    w.u8(b.commander);
+                }
             }
         }
     }
@@ -634,7 +662,8 @@ impl World {
                 tribe: NONE,
                 merc_until: 0.0,
                 divine: false,
-                hero: NONE,
+                general: NONE,
+                commander: NONE,
                 build_queue: std::collections::VecDeque::new(),
                 cargo: Vec::new(),
                 aboard: None,
@@ -660,7 +689,10 @@ impl World {
                 u.tribe = r.u8()?;
                 u.merc_until = r.f32()?;
                 u.divine = r.bool()?;
-                u.hero = r.u8()?;
+                u.general = r.u8()?;
+                if u.general != NONE && GENERALS.get(u.general as usize).is_none_or(|d| d.nation != u.nation as usize) {
+                    return Err(bad(t!("将軍", "general", "将军")));
+                }
                 let k = r.len(1000)?;
                 for _ in 0..k {
                     u.build_queue.push_back(r_h(r)?);
@@ -694,6 +726,7 @@ impl World {
                 progress: 1.0,
                 queue: std::collections::VecDeque::new(),
                 queue_t: 0.0,
+                commander: NONE,
                 rally: None,
                 cooldown: 0.0,
                 town: NONE,
@@ -798,7 +831,7 @@ impl World {
             let years = r.f32()?;
             let why = r.str()?;
             let ransom = if r.bool()? { Some((r.usize()?, r.f32()?)) } else { None };
-            if ransom.map_or(false, |x| x.0 >= HEROES.len()) {
+            if ransom.map_or(false, |x| x.0 >= GENERALS.len()) {
                 return Err(bad(t!("身代金", "ransom", "赎金")));
             }
             w.peace_asks.push_back(PeaceAsk { from, years, why, ransom });
@@ -836,13 +869,13 @@ impl World {
         w.heroic = r.bool()?;
         w.game_over = if r.bool()? { Some((r.bool()?, r.str()?)) } else { None };
         w.descent = if r.bool()? { Some(Descent { start: r.f32()?, total: r.usize()?, taken: r.usize()? }) } else { None };
-        // ---- 捕虜の英雄
-        w.hero_year = r.i32()?;
+        // ---- 捕虜の将軍
+        w.general_year = r.i32()?;
         let ncap = r.len(1000)?;
         w.captives.clear();
         for _ in 0..ncap {
-            let c = Captive { hero: r.usize()?, captor: r.usize()?, since: r.f32()?, next_ask: r.f32()? };
-            if c.hero >= HEROES.len() || c.captor >= nn {
+            let c = Captive { general: r.usize()?, captor: r.usize()?, since: r.f32()?, next_ask: r.f32()? };
+            if c.general >= GENERALS.len() || c.captor >= nn {
                 return Err(bad(t!("捕虜", "captive", "俘虏")));
             }
             w.captives.push(c);
@@ -989,6 +1022,54 @@ impl World {
                 }
             }
         }
+        if !r.is_empty() {
+            let invalid = || bad(t!("将軍の指揮", "general command", "将军指挥"));
+            if r.u32()? != COMMANDS_TAG {
+                return Err(invalid());
+            }
+            let mut counts = [0; GENERALS.len()];
+            let present: [bool; GENERALS.len()] = std::array::from_fn(|id| w.general_on_field(id));
+            for _ in 0..r.len(w.units.len())? {
+                let i = r.usize()?;
+                let commander = r.u8()?;
+                let id = commander as usize;
+                let d = GENERALS.get(id).ok_or_else(invalid)?;
+                let u = w.units.get_mut(i).ok_or_else(invalid)?;
+                counts[id] += 1;
+                if !present[id] || counts[id] > COMMAND_LIMIT || u.nation as usize != d.nation
+                    || u.commander != NONE || !World::can_command(u)
+                {
+                    return Err(invalid());
+                }
+                u.commander = commander;
+            }
+            for _ in 0..r.len(GENERALS.len())? {
+                let id = r.usize()?;
+                let deadline = r.f32()?;
+                if !deadline.is_finite() || deadline < 0.0
+                    || GENERALS.get(id).is_none_or(|d| !d.skill.timed) || w.skill_used(id)
+                {
+                    return Err(invalid());
+                }
+                w.skill_until[id] = Some(deadline);
+            }
+            if !r.is_empty() {
+                if r.u32()? != PRODUCTION_COMMANDS_TAG {
+                    return Err(invalid());
+                }
+                for _ in 0..r.len(w.blds.len())? {
+                    let i = r.usize()?;
+                    let commander = r.u8()?;
+                    let id = commander as usize;
+                    let d = GENERALS.get(id).ok_or_else(invalid)?;
+                    let b = w.blds.get(i).ok_or_else(invalid)?;
+                    if b.commander != NONE || !present[id] || !w.can_assign_production(d.nation, w.bh(i)) {
+                        return Err(invalid());
+                    }
+                    w.blds[i].commander = commander;
+                }
+            }
+        }
         for u in &w.units {
             if let Order::Forestry { region, target, cursor } = u.order {
                 if w.forestry_regions.get(region).is_none_or(|area| {
@@ -1017,6 +1098,35 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn general_commands_roundtrip_with_legacy_default() {
+        let seed = 777;
+        let mut world = World::new(seed);
+        world.years = 1.2;
+        world.yearly_generals();
+        let edward = GENERALS.iter().position(|d| d.name == "エドワード3世").unwrap();
+        let pos = world.unit(world.general_unit(edward).unwrap()).unwrap().pos;
+        let troop = world.spawn_unit(ENGLAND, UT_LONGBOW, pos, 1.0);
+        let mut old = Writer::new();
+        world.save_to(&mut old);
+        let legacy = World::load_from(seed, &mut Reader::new(&old.buf)).unwrap();
+        assert_eq!(legacy.unit(troop).unwrap().commander, NONE);
+        assert!(legacy.general_on_field(edward));
+        assert!(!legacy.skill_used(edward));
+
+        assert_eq!(world.delegate(ENGLAND, edward, &[troop]), 1);
+        assert!(world.activate_skill(ENGLAND, edward));
+        world.time += 12.0;
+        let mut current = Writer::new();
+        world.save_to(&mut current);
+        let mut restored = World::load_from(seed, &mut Reader::new(&current.buf)).unwrap();
+        assert_eq!(restored.unit(troop).unwrap().commander as usize, edward);
+        assert_eq!(restored.skill_remaining(edward), 18.0);
+        restored.time += 20.0;
+        assert!(restored.skill_used(edward));
+        assert!(!restored.can_activate_skill(ENGLAND, edward));
+    }
 
     /// 長く進めた世界を書き出して読み戻すと、同じ状態から同じように進む
     #[test]
